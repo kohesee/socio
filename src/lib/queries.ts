@@ -294,3 +294,84 @@ export async function getSources(): Promise<
     };
   });
 }
+
+/**
+ * Per-topic register vocabulary for the most recent alignment window.
+ *
+ * Returns only topics that have terms on both sides, since a one-sided row has
+ * nothing to compare and would imply the other register said nothing.
+ */
+export async function getRegisterComparison(limit = 12): Promise<
+  Array<{
+    topicId: string;
+    topicName: string;
+    stateTerms: Array<{ term: string; distinctiveness: number; occurrences: number }>;
+    grassrootsTerms: Array<{ term: string; distinctiveness: number; occurrences: number }>;
+  }>
+> {
+  const supabase = await createClient();
+
+  // Latest window first; older windows are historical and would duplicate rows.
+  const { data: latest } = await supabase
+    .from("topic_register_vocabulary")
+    .select("window_start")
+    .order("window_start", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!latest?.window_start) return [];
+
+  const { data, error } = await supabase
+    .from("topic_register_vocabulary")
+    .select("topic_id, register, term, distinctiveness, occurrences, rank, topic_master(topic_name)")
+    .eq("window_start", latest.window_start)
+    .order("rank", { ascending: true });
+
+  if (error) {
+    warn("register comparison", error.message);
+    return [];
+  }
+
+  const byTopic = new Map<
+    string,
+    {
+      topicId: string;
+      topicName: string;
+      stateTerms: Array<{ term: string; distinctiveness: number; occurrences: number }>;
+      grassrootsTerms: Array<{ term: string; distinctiveness: number; occurrences: number }>;
+    }
+  >();
+
+  for (const row of (data ?? []) as unknown as Array<{
+    topic_id: string;
+    register: "state" | "grassroots";
+    term: string;
+    distinctiveness: number;
+    occurrences: number;
+    topic_master: { topic_name: string } | Array<{ topic_name: string }> | null;
+  }>) {
+    const master = Array.isArray(row.topic_master) ? row.topic_master[0] : row.topic_master;
+
+    const entry =
+      byTopic.get(row.topic_id) ??
+      {
+        topicId: row.topic_id,
+        topicName: master?.topic_name ?? "(unnamed topic)",
+        stateTerms: [],
+        grassrootsTerms: [],
+      };
+
+    const target = row.register === "state" ? entry.stateTerms : entry.grassrootsTerms;
+    target.push({
+      term: row.term,
+      distinctiveness: row.distinctiveness,
+      occurrences: row.occurrences,
+    });
+
+    byTopic.set(row.topic_id, entry);
+  }
+
+  return [...byTopic.values()]
+    .filter((t) => t.stateTerms.length > 0 && t.grassrootsTerms.length > 0)
+    .slice(0, limit);
+}

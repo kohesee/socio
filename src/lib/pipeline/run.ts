@@ -14,14 +14,16 @@
  */
 
 import { createAdminClient } from "@/lib/supabase/admin";
-import { PostgresStreamBus } from "./bus";
-import { type PipelineContext, loadConfig, toDateString, windowStart } from "./context";
+import { type StreamBus, PostgresStreamBus } from "./bus";
+import { KafkaStreamBus } from "./kafka-bus";
+import { type PipelineContext, loadConfig, slidingWindows, toDateString } from "./context";
 import { collectStage } from "./stages/collect";
 import { analyzeStage } from "./stages/analyze";
 import { topicStage } from "./stages/topics";
 import { driftStage } from "./stages/drift";
 import { lexiconStage } from "./stages/lexicon";
 import { metricsStage } from "./stages/metrics";
+import { alignStage } from "./stages/align";
 import { registerAllModels } from "./models";
 
 export interface TickSummary {
@@ -36,13 +38,63 @@ export interface TickSummary {
   }>;
 }
 
+/**
+ * Select the stream bus driver.
+ *
+ * `KAFKA_BROKERS` set → Kafka. Unset → the Postgres queue.
+ *
+ * Both satisfy `StreamBus`, so no stage knows which it is talking to. The
+ * trade-off between them is real in both directions and is documented at the
+ * top of kafka-bus.ts: Postgres buys transactional enqueue-with-write, Kafka
+ * buys independent consumer groups, replay and horizontal scale.
+ */
+export function createBus(db: ReturnType<typeof createAdminClient>): {
+  bus: StreamBus;
+  driver: "kafka" | "postgres";
+} {
+  const brokers = (process.env.KAFKA_BROKERS ?? "")
+    .split(",")
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  if (brokers.length === 0) {
+    return { bus: new PostgresStreamBus(db), driver: "postgres" };
+  }
+
+  const username = process.env.KAFKA_SASL_USERNAME;
+  const password = process.env.KAFKA_SASL_PASSWORD;
+
+  return {
+    bus: new KafkaStreamBus({
+      brokers,
+      clientId: process.env.KAFKA_CLIENT_ID ?? "lde-worker",
+      groupId: process.env.KAFKA_GROUP_ID ?? "lde-pipeline",
+      ssl: process.env.KAFKA_SSL === "true",
+      sasl:
+        username && password
+          ? {
+              mechanism:
+                (process.env.KAFKA_SASL_MECHANISM as "plain" | "scram-sha-256" | "scram-sha-512") ??
+                "plain",
+              username,
+              password,
+            }
+          : undefined,
+    }),
+    driver: "kafka",
+  };
+}
+
 export function createContext(
   options: { log?: (message: string) => void } = {},
-): PipelineContext {
+): PipelineContext & { driver: "kafka" | "postgres" } {
   const db = createAdminClient();
+  const { bus, driver } = createBus(db);
+
   return {
     db,
-    bus: new PostgresStreamBus(db),
+    bus,
+    driver,
     config: loadConfig(),
     log: options.log ?? ((message: string) => console.log(message)),
   };
@@ -63,6 +115,11 @@ const STAGES = [
   { name: "topics", run: topicStage },
   { name: "lexicon", run: lexiconStage },
   { name: "drift", run: driftStage },
+  // Alignment reads the register vocabularies the lexicon stage established, so
+  // it runs after it. Unlike the other windowed stages it is a snapshot rather
+  // than a time series, so the backfill runs it once at the end rather than for
+  // every historical window.
+  { name: "align", run: alignStage },
   { name: "metrics", run: metricsStage },
 ] as const;
 
@@ -234,19 +291,25 @@ export async function runBootstrap(
     });
   }
 
-  // Metrics reads what the windowed stages wrote, so it runs once at the end.
-  try {
-    const result = await metricsStage(context);
-    stages.push({
-      name: "metrics",
-      processed: result.processed,
-      failed: result.failed,
-      skipped: result.skipped ?? false,
-      error: null,
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    stages.push({ name: "metrics", processed: 0, failed: 1, skipped: false, error: message });
+  // Alignment and metrics both read what the windowed stages wrote, and both are
+  // snapshots of the present rather than time series, so they run once at the end.
+  for (const stage of [
+    { name: "align", run: alignStage },
+    { name: "metrics", run: metricsStage },
+  ]) {
+    try {
+      const result = await stage.run(context);
+      stages.push({
+        name: stage.name,
+        processed: result.processed,
+        failed: result.failed,
+        skipped: result.skipped ?? false,
+        error: null,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      stages.push({ name: stage.name, processed: 0, failed: 1, skipped: false, error: message });
+    }
   }
 
   return { startedAt, durationMs: performance.now() - started, stages };
@@ -260,14 +323,16 @@ const WINDOWED_STAGES = [
 ] as const;
 
 /**
- * Every complete window the corpus spans, oldest first.
+ * Every complete sliding window the corpus spans, oldest first.
  *
- * The live (incomplete) window is excluded — its document count is still
- * changing, so any frequency or growth rate computed from it would be an
+ * Delegates to `slidingWindows`, which advances by `windowStepDays` rather than
+ * by a full span — so a ten-week corpus yields roughly 35 windows at the default
+ * 7-day/2-day setting instead of 10. Incomplete windows are excluded: a
+ * frequency computed from a window still accumulating documents would be an
  * artefact of when the backfill happened to run.
  */
 async function historicalWindows(context: PipelineContext): Promise<Date[]> {
-  const { windowDays } = context.config;
+  const { windowDays, windowStepDays } = context.config;
 
   const { data, error } = await context.db
     .from("digital_content_master")
@@ -278,19 +343,7 @@ async function historicalWindows(context: PipelineContext): Promise<Date[]> {
   if (error) throw new Error(`could not determine corpus start: ${error.message}`);
   if (!data || data.length === 0) return [];
 
-  const first = windowStart(new Date(data[0].publish_date), windowDays);
-  const live = windowStart(new Date(), windowDays);
-
-  const windows: Date[] = [];
-  for (
-    let cursor = first.getTime();
-    cursor < live.getTime();
-    cursor += windowDays * 86_400_000
-  ) {
-    windows.push(new Date(cursor));
-  }
-
-  return windows;
+  return slidingWindows(new Date(data[0].publish_date), windowDays, windowStepDays);
 }
 
 /**
@@ -308,10 +361,12 @@ export async function runForever(
   const intervalMs = options.intervalMs ?? 20_000;
   const { signal } = options;
 
+  const driver = (context as PipelineContext & { driver?: string }).driver ?? "postgres";
+
   context.log(
-    `[pipeline] worker started · tick interval ${Math.round(intervalMs / 1000)}s · ` +
+    `[pipeline] worker started · bus: ${driver} · tick ${Math.round(intervalMs / 1000)}s · ` +
       `batch ${context.config.batchSize} · ${context.config.topicCount} topics · ` +
-      `window ${context.config.windowDays}d`,
+      `window ${context.config.windowDays}d step ${context.config.windowStepDays}d`,
   );
 
   while (!signal?.aborted) {

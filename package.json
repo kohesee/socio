@@ -20,7 +20,10 @@
     "corpus": "tsx scripts/generate-corpus.ts",
     "setup:user": "tsx scripts/setup-user.ts",
     "diagnose": "tsx scripts/diagnose-drift.ts",
-    "smoke": "tsx scripts/smoke-test.ts"
+    "smoke": "tsx scripts/smoke-test.ts",
+    "test:kafka": "tsx scripts/test-kafka.ts",
+    "kafka:up": "docker compose -f docker-compose.kafka.yml up -d",
+    "kafka:down": "docker compose -f docker-compose.kafka.yml down"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.3",
@@ -46,6 +49,7 @@
     "d3-force": "^3.0.0",
     "d3-scale": "^4.0.2",
     "d3-shape": "^3.2.0",
+    "kafkajs": "^2.2.4",
     "next": "^16.3.5",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",

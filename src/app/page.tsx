@@ -109,7 +109,7 @@ export default async function DashboardPage() {
       />
 
       {/* ── KPI strip ──────────────────────────────────────────────────── */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
         <KpiCard
           label="Live sources"
           value={kpi?.live_sources ?? 0}
@@ -132,7 +132,16 @@ export default async function DashboardPage() {
         <KpiCard
           label="Active topics"
           value={kpi?.active_topics ?? 0}
-          context="Clusters held by the dynamic topic model"
+          context="Subjects the model is currently tracking"
+        />
+        <KpiCard
+          label="Words shifting"
+          value={kpi?.lexicon_shifts_latest ?? 0}
+          context={
+            kpi?.lexicon_shifts_window
+              ? `Detected in the window ending ${kpi.lexicon_shifts_window}`
+              : "No comparison window has produced a detection yet"
+          }
         />
         <KpiCard
           label="Open alerts"

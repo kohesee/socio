@@ -232,23 +232,49 @@ async function appendCountMetrics(
   context: PipelineContext,
   rows: Array<Record<string, unknown>>,
 ): Promise<void> {
-  const today = toDateString(new Date());
+  /*
+   * Count against the most recently *analysed* window, taken from the data.
+   *
+   * Two wrong versions preceded this one, and both produced a permanent zero:
+   *
+   *   `= current_date` — topics carry the start date of the window that
+   *   discovered them and lexicon terms the window that first saw them. A
+   *   window is only analysed once complete, so neither date is ever today.
+   *
+   *   the latest window the *clock* says should be complete — which is also
+   *   wrong whenever collection lags or the corpus simply ends earlier than
+   *   now, because that window was never analysed and holds nothing.
+   *
+   * The only reliable source is what the topic stage actually wrote. Reading
+   * max(time_period) asks the data which window was last analysed instead of
+   * inferring it, and is correct whether the pipeline is caught up or days
+   * behind.
+   */
+  const { data: latestWindow } = await context.db
+    .from("topic_evolution_timeline")
+    .select("time_period")
+    .order("time_period", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!latestWindow?.time_period) return; // nothing analysed yet
+  const windowDate = latestWindow.time_period as string;
 
   const [{ count: newTopics }, { count: newTerms }] = await Promise.all([
     context.db
       .from("topic_master")
       .select("topic_id", { count: "exact", head: true })
-      .eq("created_date", today),
+      .eq("created_date", windowDate),
     context.db
       .from("grassroot_lexicon_master")
       .select("lexicon_id", { count: "exact", head: true })
-      .eq("first_detected_date", today),
+      .eq("first_detected_date", windowDate),
   ]);
 
   rows.push({
     metric_name: METRICS.TOPIC_EMERGENCE_RATE,
     metric_value: newTopics ?? 0,
-    analysis_date: today,
+    analysis_date: windowDate,
     dimension: null,
     dimension_value: null,
     sample_size: newTopics ?? 0,
@@ -257,7 +283,7 @@ async function appendCountMetrics(
   rows.push({
     metric_name: METRICS.LEXICON_GROWTH,
     metric_value: newTerms ?? 0,
-    analysis_date: today,
+    analysis_date: windowDate,
     dimension: null,
     dimension_value: null,
     sample_size: newTerms ?? 0,

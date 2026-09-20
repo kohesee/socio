@@ -23,10 +23,20 @@ select
   (select count(*) from public.topic_master where retired_at is null)
     as active_topics,
 
+  -- Shifts found in the most recent window that produced any, rather than
+  -- `= current_date`.
+  --
+  -- Drift rows are dated by the window they were measured over, and a window is
+  -- only analysed once complete, so its date is always in the past. Matching on
+  -- today made this permanently zero — a dashboard figure that could never be
+  -- anything else, with nothing to indicate it was broken.
   (select count(*)
      from public.semantic_shift_analysis
-    where detection_date = current_date)
-    as lexicon_shifts_today,
+    where detection_date = (select max(detection_date) from public.semantic_shift_analysis))
+    as lexicon_shifts_latest,
+
+  (select max(detection_date) from public.semantic_shift_analysis)
+    as lexicon_shifts_window,
 
   (select count(*) from public.digital_content_master)
     as corpus_size,

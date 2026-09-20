@@ -324,7 +324,10 @@ export interface DashboardKpi {
   live_sources: number;
   messages_per_minute: number;
   active_topics: number;
-  lexicon_shifts_today: number;
+  /** Shifts found in the most recent window that produced any. */
+  lexicon_shifts_latest: number;
+  /** The date of that window, or null if nothing has been detected. */
+  lexicon_shifts_window: string | null;
   corpus_size: number;
   pending_documents: number;
   open_alerts: number;

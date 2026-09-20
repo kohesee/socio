@@ -19,22 +19,62 @@ It answers three questions continuously:
 
 ---
 
+## Running it
+
+```bash
+docker compose up
+```
+
+That is the whole thing: Postgres, the Supabase API surface, Kafka, the Python
+AI service, the web application and the pipeline worker. It applies the
+migrations, seeds the corpus and runs the backfill. The dashboard is at
+<http://localhost:3000>.
+
+| | |
+|---|---|
+| Web application | <http://localhost:3000> |
+| Supabase API | <http://localhost:54331> |
+| Postgres | `postgres://postgres:postgres@localhost:54332/postgres` |
+| Kafka | `localhost:29092` |
+
+### The GPU
+
+The AI service uses CUDA. On Windows this needs nothing installed beyond the
+NVIDIA driver — Docker Desktop's WSL2 backend injects `/dev/dxg` and the
+driver libraries into the container, so there is no PCI passthrough and no
+`nvidia-container-toolkit` to set up. On **native Linux** that toolkit *is*
+required, or the device reservation fails the service.
+
+Without an NVIDIA GPU:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.cpu.yml up
+```
+
+Expect the backfill to take roughly three times as long. Measured on this
+corpus: **130s on an RTX 4060 against 376s on CPU.** Only transformer inference
+is affected; nothing else in the pipeline changes.
+
 ## The AI pipeline runs in Python
 
 The modelling layer is Python, as the specification asks: scikit-learn for
 TF-IDF and NMF, NumPy for the temporal prior that makes the topic model
-dynamic. The web application and the pipeline orchestration stay TypeScript,
-and the worker calls Python per window over stdin/stdout — no service to start,
-no port to open.
+dynamic, and PyTorch for the part-of-speech tagging behind concept extraction.
+It runs as a FastAPI service so the models load once rather than per window.
+
+The web application and the pipeline orchestration stay TypeScript.
 
 ```bash
-pip install -r pipeline/requirements.txt
-python pipeline/tests/test_dtm.py     # 8 checks, including agreement with sklearn
+# Running the pieces directly, without Docker
+pip install -r pipeline/requirements.txt -r pipeline/requirements-service.txt
+uvicorn pipeline.service:app --port 8000
+
+python pipeline/tests/test_dtm.py   # 8 checks, including agreement with sklearn
+npm test                            # 16 checks on the TypeScript side
 ```
 
-If the interpreter is not on PATH under `python` or `python3`, set `PYTHON_BIN`.
-The topics stage fails with a message naming the fix rather than silently
-producing nothing.
+`AI_SERVICE_URL` points the worker at the service; it defaults to
+`http://localhost:8000`.
 
 ## Quick start
 

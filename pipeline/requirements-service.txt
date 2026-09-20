@@ -1,0 +1,8 @@
+# Service-only dependencies.
+#
+# Split from requirements.txt so the modelling code can be imported, tested and
+# run without pulling in a web framework — the tests do exactly that.
+fastapi>=0.110
+uvicorn[standard]>=0.27
+pydantic>=2.0
+transformers>=4.40

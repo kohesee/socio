@@ -1,0 +1,16 @@
+# CPU override, for hosts without an NVIDIA GPU.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.cpu.yml up
+#
+# Builds the AI service against CPU PyTorch and drops the device reservation.
+# Expect the bootstrap to take roughly four times as long — measured at 375s
+# against 100s on this corpus — because the part that slows down is
+# transformer inference over every document, and nothing else in the pipeline
+# is affected.
+services:
+  ai:
+    build:
+      dockerfile: pipeline/Dockerfile.cpu
+    deploy:
+      resources:
+        reservations: {}

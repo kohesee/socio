@@ -1,0 +1,14 @@
+node_modules
+.next
+.git
+.github
+supabase/.temp
+supabase/.branches
+**/__pycache__
+*.pyc
+.venv
+venv
+.env
+.env.local
+*.log
+*.tmp.*

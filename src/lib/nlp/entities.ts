@@ -135,6 +135,21 @@ export interface ExtractOptions {
    * which is how the graph picks up vocabulary that has no structural marker.
    */
   salientTerms?: string[];
+  /**
+   * Noun phrases the POS tagger found in this document.
+   *
+   * When supplied these are used as the concept layer instead of filtering
+   * salient terms through `isAdmissiblePhrase`. The difference is grammatical
+   * rather than lexical: the tagger rejects `gateway differently` because an
+   * adverb is not part of a noun phrase, where the heuristic needed a
+   * hand-maintained list of adverbs — one that could never be finished, since
+   * -ly is productive, and that had to carry an allowlist of -ly nouns so
+   * `water supply` would survive it.
+   *
+   * See pipeline/entities.py. The heuristic path remains for when the AI
+   * service is unavailable, so the graph degrades rather than empties.
+   */
+  conceptPhrases?: string[];
   /** Minimum span length in characters. Default 3. */
   minLength?: number;
 }
@@ -143,7 +158,7 @@ export function extractEntities(
   text: string,
   options: ExtractOptions = {},
 ): ExtractedEntity[] {
-  const { salientTerms = [], minLength = 3 } = options;
+  const { salientTerms = [], conceptPhrases, minLength = 3 } = options;
 
   const found = new Map<string, ExtractedEntity>();
 
@@ -213,13 +228,28 @@ export function extractEntities(
    * full of clause fragments discredits the real entities sitting next to them.
    */
   const lowerText = text.toLowerCase();
-  for (const term of salientTerms) {
-    if (!term.includes(" ")) continue; // unigrams are covered by the lexicon layer
-    if (!isAdmissiblePhrase(term)) continue;
+  if (conceptPhrases) {
+    // Tagged noun phrases. Already grammatical by construction, so no
+    // admissibility test is applied — re-running the heuristics over them would
+    // reintroduce exactly the false rejections the tagger exists to avoid.
+    for (const phrase of conceptPhrases) {
+      if (!phrase.includes(" ")) continue; // unigrams are the lexicon layer's job
+      const offset = lowerText.indexOf(phrase.toLowerCase());
+      if (offset === -1) continue;
+      record({ text: phrase, type: "concept", offset, confidence: 0.75 });
+    }
+  } else {
+    // Fallback: salient terms filtered by the phrase heuristics. Used when the
+    // AI service is unreachable, so the knowledge graph degrades in quality
+    // rather than going empty.
+    for (const term of salientTerms) {
+      if (!term.includes(" ")) continue;
+      if (!isAdmissiblePhrase(term)) continue;
 
-    const offset = lowerText.indexOf(term.toLowerCase());
-    if (offset === -1) continue;
-    record({ text: term, type: "concept", offset, confidence: 0.5 });
+      const offset = lowerText.indexOf(term.toLowerCase());
+      if (offset === -1) continue;
+      record({ text: term, type: "concept", offset, confidence: 0.5 });
+    }
   }
 
   return [...found.values()].sort((a, b) => a.offset - b.offset);

@@ -1,0 +1,251 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Live Digital Ethnography — the whole platform
+#
+#   docker compose up
+#
+# Brings up Postgres, the Supabase API surface, the Python AI service, the web
+# application and the pipeline worker, applies the migrations, seeds the corpus
+# and runs the backfill. Nothing else needs installing.
+#
+# The keys below are the standard Supabase local-development keys, signed with
+# the well-known demo JWT secret. They are committed deliberately: they are
+# published in Supabase's own documentation, they authenticate nothing but a
+# container on this machine, and requiring a setup step before `up` works would
+# defeat the point. They are *not* suitable for anything reachable from a
+# network, and the comment on `service_role` explains what it would cost.
+# ─────────────────────────────────────────────────────────────────────────────
+
+x-supabase-env: &supabase-env
+  JWT_SECRET: super-secret-jwt-token-with-at-least-32-characters-long
+  ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+  SERVICE_ROLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU
+
+services:
+  # ── Database ───────────────────────────────────────────────────────────────
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      # Runs once, on an empty data directory, before anything connects.
+      - ./docker/init-roles.sql:/docker-entrypoint-initdb.d/00-roles.sql:ro
+    healthcheck:
+      # `pg_isready` reports the socket is open slightly before the server will
+      # accept queries, so this asks it a question instead.
+      test: ["CMD-SHELL", "psql -U postgres -d postgres -c 'select 1' > /dev/null 2>&1"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+    ports:
+      # Exposed for psql and for the migration tooling on the host. Bound to
+      # 54332 rather than 5432 so it cannot collide with a local Postgres, and
+      # not with the Supabase CLI's 54322 either.
+      - "54332:5432"
+
+  # ── Auth ───────────────────────────────────────────────────────────────────
+  auth:
+    image: supabase/gotrue:v2.158.1
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      <<: *supabase-env
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: "9999"
+      API_EXTERNAL_URL: http://localhost:54331
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://postgres:postgres@db:5432/postgres?search_path=auth&sslmode=disable
+      GOTRUE_SITE_URL: http://localhost:3000
+      GOTRUE_URI_ALLOW_LIST: http://localhost:3000,http://localhost:3000/**
+      GOTRUE_JWT_SECRET: super-secret-jwt-token-with-at-least-32-characters-long
+      GOTRUE_JWT_EXP: "3600"
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_DISABLE_SIGNUP: "false"
+      # Off for local development: the registration page is meant to work
+      # without a mail server in the loop, and there is no inbox to reach.
+      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_LOG_LEVEL: warn
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9999/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # ── PostgREST ──────────────────────────────────────────────────────────────
+  rest:
+    image: postgrest/postgrest:v12.2.3
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      PGRST_DB_URI: postgres://authenticator:postgres@db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: super-secret-jwt-token-with-at-least-32-characters-long
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+      PGRST_APP_SETTINGS_JWT_SECRET: super-secret-jwt-token-with-at-least-32-characters-long
+
+  # ── API gateway ────────────────────────────────────────────────────────────
+  gateway:
+    image: nginx:1.27-alpine
+    depends_on:
+      auth: { condition: service_healthy }
+      rest: { condition: service_started }
+    volumes:
+      - ./docker/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "54331:8000"
+    healthcheck:
+      # 127.0.0.1, not localhost. Inside the container `localhost` resolves to
+      # ::1 first, nginx here binds IPv4 only, and the healthcheck is refused —
+      # while the same URL works perfectly from the host through the published
+      # port, which makes it look like a healthcheck bug rather than a binding
+      # one.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # ── AI pipeline ────────────────────────────────────────────────────────────
+  ai:
+    build:
+      context: .
+      dockerfile: pipeline/Dockerfile
+    environment:
+      TRANSFORMERS_OFFLINE: "1" # the model is baked into the image
+      HF_HOME: /models
+    # The GPU. Verified working through Docker Desktop's WSL2 backend; the
+    # container needs no CUDA install of its own beyond the runtime in its base
+    # image. On a host without an NVIDIA GPU this reservation fails the service,
+    # which is what docker-compose.cpu.yml is for.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      # Reports ready only once the POS model is resident, not merely once the
+      # process is listening. The worker waits on this, and a worker that starts
+      # against a service still loading would fail its first window for a reason
+      # that looks nothing like the cause.
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import urllib.request,json,sys;
+          d=json.load(urllib.request.urlopen('http://localhost:8000/health'));
+          sys.exit(0 if d.get('modelsReady') else 1)"
+      interval: 5s
+      timeout: 10s
+      retries: 60
+      start_period: 30s
+
+  # ── Kafka ──────────────────────────────────────────────────────────────────
+  #
+  # KRaft mode, no ZooKeeper. One broker: the properties that matter here —
+  # independent consumer groups, replay from an offset, a dead-letter topic —
+  # all work at one node. What a single node does not give is fault tolerance,
+  # and this is a development stack.
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      # Two listeners, not one. A broker advertises the address clients should
+      # dial back on, and containers and the host need different answers:
+      # `kafka:9092` is meaningless outside the compose network and
+      # `localhost:29092` is meaningless inside it. Advertising only one is the
+      # classic way to get a broker that half the clients cannot reach.
+      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 3
+      # A week, so replaying a window of ingestion is possible — which is the
+      # main thing Kafka offers over the Postgres queue.
+      KAFKA_LOG_RETENTION_HOURS: 168
+    ports:
+      - "29092:29092"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 18
+
+  # ── Schema and seed ────────────────────────────────────────────────────────
+  migrate:
+    image: postgres:16-alpine
+    depends_on:
+      db: { condition: service_healthy }
+      # GoTrue creates the auth schema and auth.users on first start. A
+      # migration here adds a trigger to that table, so it has to exist first —
+      # otherwise the migration fails on a fresh volume and succeeds on every
+      # rerun, which is the most confusing shape a failure can take.
+      auth: { condition: service_healthy }
+    environment:
+      PGPASSWORD: postgres
+    volumes:
+      - ./supabase/migrations:/migrations:ro
+      - ./supabase/seed.sql:/seed.sql:ro
+      - ./docker/migrate.sh:/migrate.sh:ro
+    entrypoint: ["sh", "/migrate.sh"]
+
+  # ── Web application ────────────────────────────────────────────────────────
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: web
+      args:
+        NEXT_PUBLIC_SUPABASE_URL: http://localhost:54331
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      gateway: { condition: service_healthy }
+    environment:
+      # The browser resolves this, so it must be the host's address, not the
+      # compose service name — the two differ and using the wrong one produces
+      # a page that renders and then cannot log in.
+      NEXT_PUBLIC_SUPABASE_URL: http://localhost:54331
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+    ports:
+      - "3000:3000"
+
+  # ── Pipeline worker ────────────────────────────────────────────────────────
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: worker
+      args:
+        NEXT_PUBLIC_SUPABASE_URL: http://gateway:8000
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      ai: { condition: service_healthy }
+      gateway: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    environment:
+      # Server-side, so these are service names rather than localhost.
+      NEXT_PUBLIC_SUPABASE_URL: http://gateway:8000
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+      # The one credential that bypasses row-level security. It lives here and
+      # in no browser-facing build argument.
+      SUPABASE_SERVICE_ROLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU
+      AI_SERVICE_URL: http://ai:8000
+      # The internal listener. From the host it is localhost:29092.
+      KAFKA_BROKERS: kafka:9092
+    command: ["npx", "tsx", "--tsconfig", "tsconfig.json", "scripts/worker.ts", "--bootstrap"]
+
+volumes:
+  db-data:

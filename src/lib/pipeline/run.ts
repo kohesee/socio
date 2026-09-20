@@ -1,3 +1,4 @@
+import { waitForAiService } from "@/lib/pipeline/python";
 /**
  * Pipeline orchestration.
  *
@@ -135,6 +136,8 @@ export async function runTick(
     ? STAGES.filter((s) => options.only!.includes(s.name))
     : STAGES;
 
+  await waitForAiService((message) => context.log(message));
+
   // Idempotent and memoised after the first call, so this costs one query on
   // the first tick and nothing afterwards.
   await registerAllModels(context);
@@ -188,6 +191,14 @@ export async function runBootstrap(
   const started = performance.now();
 
   const stages: TickSummary["stages"] = [];
+
+  // Wait for the AI service before doing anything else.
+  //
+  // The topic stage cannot run without it, and failing on the first window is a
+  // confusing way to discover the stack is still starting: the error surfaces
+  // several stages in, attributed to the window rather than to the service. One
+  // check up front, with a message naming the fix.
+  await waitForAiService((message) => context.log(message));
 
   await registerAllModels(context);
 

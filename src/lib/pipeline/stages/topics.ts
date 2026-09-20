@@ -219,7 +219,6 @@ async function fitWindow(
       // stable.
       randomState: 42,
     },
-    (message) => context.log(message),
   );
 
   const documentSets = documents.map(

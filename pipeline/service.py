@@ -1,0 +1,178 @@
+"""HTTP service for the AI pipeline.
+
+Replaces a subprocess-per-window with one long-lived process, for a reason that
+is now a measurement rather than a preference:
+
+    POS model load          5.66s   once
+    warm inference          9.2 ms/document
+    full corpus (3,462)     32s
+
+Spawning a process per window paid that 5.66s every time. Across a 35-window
+backfill that is about 200 seconds of loading a model in order to use it for
+under a second, before any work happens at all. Held in memory it is paid once,
+at startup, while the container is still coming up.
+
+The trade the subprocess design was making — no port, no supervisor, nothing to
+start before a demonstration — is settled by Compose instead. `docker compose
+up` starts this with a healthcheck, and the worker waits for it rather than
+racing it.
+
+Endpoints
+---------
+GET  /health            readiness, including whether the models are resident
+POST /fit_topics        dynamic topic model for one window
+POST /extract_phrases   noun-phrase concepts by POS tagging
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from contextlib import asynccontextmanager
+
+import numpy as np
+from fastapi import FastAPI
+from pydantic import BaseModel, Field
+
+from . import dtm
+from .entities import extract_phrases
+from .vectorise import vectorise
+
+os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+
+logger = logging.getLogger("pipeline")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+#: Set once the tagger is resident, so /health can distinguish "process is up"
+#: from "process can answer". Compose's healthcheck uses the second: a worker
+#: that starts while the model is still loading would time out on its first
+#: window and mark the stage failed.
+_models_ready = False
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Load models at startup rather than on first request.
+
+    Deliberately eager. Lazy loading moves the five-second cost onto whichever
+    request arrives first, which is indistinguishable from that request being
+    slow, and makes the healthcheck lie — the service would report ready while
+    still unable to answer.
+    """
+    global _models_ready
+    started = time.perf_counter()
+    logger.info("loading models")
+    try:
+        from .entities import _tagger
+
+        _tagger()
+        _models_ready = True
+        logger.info("models ready in %.2fs", time.perf_counter() - started)
+    except Exception:  # noqa: BLE001
+        # A missing model must not prevent the service starting: topic
+        # modelling does not need it, and failing everything because one
+        # component is unavailable is worse than degrading the one component.
+        logger.exception("could not load the POS model; phrase extraction will be unavailable")
+    yield
+
+
+app = FastAPI(title="Live Digital Ethnography · AI pipeline", lifespan=lifespan)
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"ok": True, "modelsReady": _models_ready}
+
+
+class TopicRequest(BaseModel):
+    documents: list[str]
+    registers: list[str]
+    stopWords: list[str] = Field(default_factory=list)
+    nTopics: int = 12
+    previousH: list[list[float]] | None = None
+    previousTerms: list[str] | None = None
+    evolutionRate: float = 0.0
+    freeRows: list[bool] | None = None
+    randomState: int = 42
+
+
+@app.post("/fit_topics")
+def fit_topics(request: TopicRequest) -> dict:
+    """Vectorise a window and fit one slice of the dynamic topic model."""
+    if not request.documents:
+        return {"ok": False, "error": "no documents supplied"}
+    if len(request.registers) != len(request.documents):
+        return {"ok": False, "error": "registers and documents differ in length"}
+
+    started = time.perf_counter()
+    vectorised = vectorise(
+        request.documents,
+        request.registers,
+        stop_words=request.stopWords or None,
+    )
+
+    if vectorised.matrix.shape[1] == 0:
+        return {"ok": False, "error": "no terms survived vectorisation"}
+
+    model = dtm.fit(
+        vectorised.matrix,
+        vectorised.terms,
+        request.nTopics,
+        previous_h=np.asarray(request.previousH, dtype=np.float64) if request.previousH else None,
+        previous_terms=request.previousTerms,
+        evolution_rate=request.evolutionRate,
+        free_rows=request.freeRows,
+        random_state=request.randomState,
+    )
+
+    return {
+        "ok": True,
+        "topics": dtm.describe(model),
+        "assignments": dtm.assign(model),
+        # The topic-term matrix goes back so the worker can store it and hand it
+        # to the next window as the prior. This is what carries the model
+        # through time; without it every window would start blind.
+        "h": model.h.tolist(),
+        "terms": model.terms,
+        "continued": model.continued,
+        "error": model.error,
+        "objective": model.objective,
+        "iterations": model.n_iter,
+        "sharedVocabulary": vectorised.shared_vocabulary,
+        "registerRestricted": vectorised.register_restricted,
+        "documents": len(request.documents),
+        "elapsedSeconds": round(time.perf_counter() - started, 4),
+    }
+
+
+class PhraseRequest(BaseModel):
+    documents: list[str]
+    stopWords: list[str] = Field(default_factory=list)
+    minOccurrences: int = 3
+
+
+@app.post("/extract_phrases")
+def extract(request: PhraseRequest) -> dict:
+    """Extract noun-phrase concepts by part-of-speech tagging."""
+    if not _models_ready:
+        return {"ok": False, "error": "the POS model is not loaded"}
+    if not request.documents:
+        return {"ok": False, "error": "no documents supplied"}
+
+    started = time.perf_counter()
+    phrases = extract_phrases(
+        request.documents,
+        stop_words=set(request.stopWords),
+        min_occurrences=request.minOccurrences,
+    )
+
+    return {
+        "ok": True,
+        "phrases": [
+            {"text": p.text, "occurrences": p.occurrences, "documents": list(p.documents)}
+            for p in phrases
+        ],
+        "documents": len(request.documents),
+        "elapsedSeconds": round(time.perf_counter() - started, 4),
+    }

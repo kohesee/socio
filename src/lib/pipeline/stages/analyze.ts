@@ -14,6 +14,7 @@
 
 import { analyzeSentiment } from "@/lib/nlp/sentiment";
 import { coOccurrenceEdges, extractEntities } from "@/lib/nlp/entities";
+import { extractPhrases } from "@/lib/pipeline/python";
 import { buildTfidf, topTerms } from "@/lib/nlp/tfidf";
 import { lexicalDiversity, ngrams, tokenStrings } from "@/lib/nlp/tokenize";
 import { stopwordsFor } from "@/lib/nlp/stopwords";
@@ -105,6 +106,43 @@ export async function analyzeStage(context: PipelineContext): Promise<StageResul
       { source: string; target: string; sourceType: string; targetType: string; confidence: number; count: number; state: number; grassroots: number }
     >();
 
+    // Tag the whole batch in one call.
+    //
+    // Concepts come from a POS tagger in the Python service rather than from
+    // the word-list heuristics that produced `gateway differently` and `detour
+    // adds`. Batched because a transformer is far faster on sixty documents at
+    // once than on sixty documents one at a time, and because the round trip
+    // per document would dominate the tagging.
+    //
+    // A failure here degrades rather than stops: extractEntities falls back to
+    // its heuristics, so the knowledge graph loses quality instead of going
+    // empty, and the stage says which happened.
+    let phrasesByDocument: Map<number, string[]> | null = null;
+    try {
+      const tagged = await extractPhrases({
+        documents: rows.map((row) => row.content_text),
+        stopWords: [...stopwordsFor("register-comparison")],
+        // Once in the batch is enough here: the batch is one slice of the
+        // corpus, and a concept worth a graph node is filtered later by
+        // centrality rather than by how often it appeared in sixty documents.
+        minOccurrences: 1,
+      });
+
+      phrasesByDocument = new Map();
+      for (const phrase of tagged.phrases) {
+        for (const documentIndex of phrase.documents) {
+          const list = phrasesByDocument.get(documentIndex) ?? [];
+          list.push(phrase.text);
+          phrasesByDocument.set(documentIndex, list);
+        }
+      }
+    } catch (caught) {
+      context.log(
+        `[nlp] POS tagging unavailable, falling back to phrase heuristics: ` +
+          `${caught instanceof Error ? caught.message : String(caught)}`,
+      );
+    }
+
     let processed = 0;
     let failed = 0;
 
@@ -114,7 +152,10 @@ export async function analyzeStage(context: PipelineContext): Promise<StageResul
         const sentiment = analyzeSentiment(row.content_text);
         const keywords = topTerms(tfidf.rows[i], tfidf.terms, 15).map((t) => t.term);
 
-        const entities = extractEntities(row.content_text, { salientTerms: keywords });
+        const entities = extractEntities(row.content_text, {
+          salientTerms: keywords,
+          conceptPhrases: phrasesByDocument?.get(i),
+        });
 
         nlpRows.push({
           content_id: row.content_id,

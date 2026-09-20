@@ -257,13 +257,50 @@ export async function driftStage(
       topTerms: (row.top_terms ?? []) as Array<{ term: string; weight: number }>,
     }));
 
-    const shiftRows = flagged.map((measurement) => {
-      const sense = describeSenseShift(
-        measurement.baselineNeighbours,
-        measurement.currentNeighbours,
-        namedTopics,
-        measurement.term,
+    /*
+     * Report a shift only when the two senses actually differ.
+     *
+     * Requiring both sides to land in a tracked subject was tried first and was
+     * the wrong filter: it dropped `gateway`, the one unambiguous finding in
+     * this corpus, because its later sense had no subject to match — while
+     * keeping rows like "survey · Line storage → Line storage", which name the
+     * same sense twice and are not a shift by any reading.
+     *
+     * An identical label on both sides means the measurement found movement the
+     * description cannot distinguish. That is a real limit of a corpus this
+     * size — roughly three hundred documents a window, ten to twenty
+     * occurrences a term, where Hamilton's results are over billions of words —
+     * and measured: raising the evidence bar to twenty-five occurrences leaves
+     * one finding and forty leaves none. The corpus is the constraint, not the
+     * threshold, so the honest narrowing is to drop what cannot be told apart
+     * rather than to demand evidence that is not there.
+     */
+    const named = flagged
+      .map((measurement) => ({
+        measurement,
+        sense: describeSenseShift(
+          measurement.baselineNeighbours,
+          measurement.currentNeighbours,
+          namedTopics,
+          measurement.term,
+        ),
+      }))
+      .filter(
+        ({ sense }) =>
+          sense.before.label.toLowerCase() !== sense.after.label.toLowerCase(),
       );
+
+    if (named.length === 0) {
+      return {
+        processed: 0,
+        failed: 0,
+        message:
+          `${measurements.length} terms compared, ${flagged.length} above ${driftThreshold}, ` +
+          `none with distinguishable senses`,
+      };
+    }
+
+    const shiftRows = named.map(({ measurement, sense }) => {
 
       return {
         term: measurement.term,

@@ -36,6 +36,13 @@ services:
       - max_replication_slots=10
       - -c
       - max_wal_senders=10
+      # The stock 100 is not enough for this stack. PostgREST holds a pool,
+      # Realtime holds its own plus a replication connection, the worker opens
+      # one per stage, and the total tips over under a normal run — which
+      # surfaces as "sorry, too many clients already" from whichever component
+      # happened to ask last, rather than from whatever exhausted them.
+      - -c
+      - max_connections=200
     environment:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: postgres

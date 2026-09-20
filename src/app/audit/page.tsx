@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentUser } from "@/lib/auth";
+import { PageExplainer } from "@/components/ui/Explainer";
 import type { AiModel, Researcher } from "@/lib/supabase/types";
 
 export const metadata = { title: "Research Audit" };
@@ -93,15 +94,28 @@ export default async function AuditPage() {
 
   return (
     <div className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6">
-      <header className="mb-6">
+      <header className="mb-4">
         <h1 className="text-[22px] font-semibold tracking-tight">Research Audit</h1>
-        <p className="mt-1 max-w-3xl text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-          Provenance for every claim the platform makes: the model versions that
-          produced the findings, the researchers who validated them, and the
-          record of who did what. Findings the platform cannot account for are
-          findings it should not publish.
-        </p>
       </header>
+
+      <PageExplainer
+        question={<>Where did each finding come from, and who vouched for it?</>}
+        method={
+          <>
+            Every analytical row in the database names the model version that
+            produced it. Every researcher action — validating a shift,
+            acknowledging an alert, running an experiment — is recorded against a
+            named person.
+          </>
+        }
+        readIt={
+          <>
+            An empty &ldquo;validated findings&rdquo; table is the expected
+            starting state, not a fault: detections stay provisional until someone
+            reads the underlying documents and signs off.
+          </>
+        }
+      />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Model registry */}

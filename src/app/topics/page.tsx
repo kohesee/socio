@@ -12,6 +12,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { TopicRiver } from "@/components/charts/TopicRiver";
 import { Sparkline } from "@/components/charts/primitives";
 import { getTopicEvolution } from "@/lib/queries";
+import { PageExplainer, Term } from "@/components/ui/Explainer";
 import type { TopicEvolutionRow } from "@/lib/supabase/types";
 
 export const metadata = { title: "Topic Evolution" };
@@ -77,15 +78,39 @@ export default async function TopicsPage() {
 
   return (
     <div className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6">
-      <header className="mb-6">
+      <header className="mb-4">
         <h1 className="text-[22px] font-semibold tracking-tight">Topic Evolution</h1>
-        <p className="mt-1 max-w-3xl text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-          Themes discovered by non-negative matrix factorisation, refitted each
-          weekly window and matched across windows by the similarity of their
-          term distributions. A topic that matches carries its identity forward;
-          one that matches nothing is newly born.
-        </p>
       </header>
+
+      <PageExplainer
+        question={<>What subjects is the corpus discussing, and how is that changing over time?</>}
+        method={
+          <>
+            Every sliding window is factorised into{" "}
+            <Term definition="Non-negative matrix factorisation: decomposes the document-word matrix into topics and document mixtures. Non-negativity means a topic is always a set of words added together, never subtracted, which is what makes the output readable.">
+              latent topics
+            </Term>{" "}
+            using only vocabulary <strong>both registers share</strong>, so topics
+            come out as subjects rather than as speakers. Topics are then matched
+            across windows by their word distributions, so one keeps its history.
+          </>
+        }
+        readIt={
+          <>
+            Band thickness is how many documents a topic held in that window. The
+            register balance bar shows who was doing the talking: left is the
+            public, right is officials, centre is both equally.
+          </>
+        }
+        caveat={
+          <>
+            Windows overlap — 7 days, stepping every 2 — so consecutive points
+            share most of their documents and the curves are smoother than
+            independent samples would be. Coherence below zero means a topic&rsquo;s
+            words rarely co-occur; treat those as artefacts.
+          </>
+        }
+      />
 
       {rows.length === 0 ? (
         <Card>

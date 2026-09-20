@@ -30,6 +30,7 @@ import {
   getTopicEvolution,
 } from "@/lib/queries";
 import { isSimulationMode } from "@/lib/auth";
+import { PageExplainer } from "@/components/ui/Explainer";
 
 export const metadata = { title: "Dashboard" };
 
@@ -66,13 +67,8 @@ export default async function DashboardPage() {
 
   return (
     <div className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6">
-      <header className="mb-6">
+      <header className="mb-4">
         <h1 className="text-[22px] font-semibold tracking-tight">Live Digital Ethnography</h1>
-        <p className="mt-1 max-w-3xl text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-          Tracking state rhetoric against grassroots lexicons using streaming
-          ingestion, dynamic topic modelling and diachronic semantic shift
-          detection.
-        </p>
         {simulated ? (
           <p
             className="mt-3 rounded-md px-3 py-2 text-[12px] leading-relaxed"
@@ -86,6 +82,31 @@ export default async function DashboardPage() {
           </p>
         ) : null}
       </header>
+
+      <PageExplainer
+        question={
+          <>
+            Do officials and the public describe the same events in the same
+            words &mdash; and when they diverge, which side moves first?
+          </>
+        }
+        method={
+          <>
+            Public political discourse is collected continuously, grouped into
+            subjects, and compared register against register. A document counts as
+            official or public because of <strong>where it came from</strong>,
+            never because of how it reads.
+          </>
+        }
+        readIt={
+          <>
+            Start with <strong>State vs Grassroots</strong> for the central
+            comparison. <strong>Semantic Drift</strong> shows words changing
+            meaning; <strong>Topic Evolution</strong> shows what is being
+            discussed. Every figure carries the number of documents behind it.
+          </>
+        }
+      />
 
       {/* ── KPI strip ──────────────────────────────────────────────────── */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">

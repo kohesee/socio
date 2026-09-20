@@ -14,6 +14,7 @@ import { LiveConsole } from "@/components/LiveConsole";
 import { AlertList } from "@/components/AlertList";
 import { getAlerts, getLiveStream, getSources } from "@/lib/queries";
 import { isSimulationMode } from "@/lib/auth";
+import { PageExplainer } from "@/components/ui/Explainer";
 
 export const metadata = { title: "Live Streams" };
 export const dynamic = "force-dynamic";
@@ -55,13 +56,29 @@ export default async function StreamsPage() {
 
   return (
     <div className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6">
-      <header className="mb-6">
+      <header className="mb-4">
         <h1 className="text-[22px] font-semibold tracking-tight">Live Streams</h1>
-        <p className="mt-1 max-w-3xl text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-          Ingestion sources, the streaming pipeline that processes them, and the
-          events it has raised.
-        </p>
       </header>
+
+      <PageExplainer
+        question={<>Is data still arriving, and is the pipeline keeping up with it?</>}
+        method={
+          <>
+            Each source is polled on its own schedule. Documents flow through a
+            queue into seven processing stages, and every stage execution writes a
+            log row — success, failure, or a stated reason for skipping.
+          </>
+        }
+        readIt={
+          <>
+            A <strong>skipped</strong> stage is usually correct rather than broken:
+            stages decline to compute on insufficient data and say which threshold
+            was missed. A source whose last collection was days ago is the thing
+            to worry about — a silently dead feed biases every comparison
+            downstream.
+          </>
+        }
+      />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Architecture */}

@@ -18,6 +18,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { DriftTable } from "@/components/DriftTable";
 import { getSemanticDrift } from "@/lib/queries";
 import { getCurrentUser } from "@/lib/auth";
+import { PageExplainer, Term } from "@/components/ui/Explainer";
 
 export const metadata = { title: "Semantic Drift" };
 export const dynamic = "force-dynamic";
@@ -37,15 +38,39 @@ export default async function DriftPage() {
 
   return (
     <div className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6">
-      <header className="mb-6">
+      <header className="mb-4">
         <h1 className="text-[22px] font-semibold tracking-tight">Semantic Drift</h1>
-        <p className="mt-1 max-w-3xl text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-          Terms whose surrounding vocabulary changed between consecutive weekly
-          windows. Each window&rsquo;s corpus is embedded independently, the two
-          spaces are aligned by orthogonal Procrustes, and a term&rsquo;s drift
-          is how far its position shifted relative to the words around it.
-        </p>
       </header>
+
+      <PageExplainer
+        question={<>Which words are being used differently now than they were a week ago?</>}
+        method={
+          <>
+            Each window gets its own{" "}
+            <Term definition="A vector space where a word's position is determined by the words that appear near it, so words used in similar contexts land near each other.">
+              word-embedding space
+            </Term>
+            . The two spaces are rotated onto each other, then a word is scored by
+            how much <strong>the company it keeps</strong> has changed.
+          </>
+        }
+        readIt={
+          <>
+            The two middle columns are the evidence: the words it used to appear
+            beside, and the words it appears beside now. A score near 1 means its
+            neighbours changed almost entirely. If those two lists look similar,
+            distrust the score.
+          </>
+        }
+        caveat={
+          <>
+            A high score is <strong>not</strong> proof a word changed meaning. A
+            word tied to one news story looks like it drifted when the story ends.
+            Separating genuine semantic change from topical churn needs a human to
+            read the documents — which is what the Validate button records.
+          </>
+        }
+      />
 
       <div className="mb-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card>

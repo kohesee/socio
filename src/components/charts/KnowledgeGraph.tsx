@@ -3,21 +3,27 @@
 /**
  * Cultural knowledge graph.
  *
- * The mockup's three-node sketch, made real: concepts extracted from the corpus,
- * positioned by force simulation, coloured by which register talks about them.
+ * Concepts extracted from the corpus, positioned by co-occurrence and coloured
+ * by which register talks about them. Shared concepts land between the two
+ * clusters — the mockup drew that arrangement by hand; here it falls out of the
+ * data.
  *
- * The colouring is the point. An edge or node seen only in official
- * communication, only in public discourse, or in both, is itself a finding —
- * shared concepts sit between the two clusters, exactly as the mockup drew by
- * hand, except here the position is computed from the data.
+ * Interaction, because a static picture of sixty overlapping nodes is not a
+ * graph you can read:
  *
- * A client component because `d3-force` is needed to compute the layout. The
- * simulation runs to convergence synchronously during render rather than
- * animating: a dashboard panel that takes seconds to settle is a distraction,
- * and a reader wants to read the layout, not watch it assemble.
+ *   drag background  pan
+ *   scroll / pinch   zoom about the cursor
+ *   drag a node      pull it out of the tangle; it stays where you drop it
+ *   click a node     isolate it and its neighbours, dimming everything else
+ *   double-click     reset the view
+ *
+ * The layout is computed once, synchronously, at full convergence. Dragging a
+ * node moves that node rather than re-running the simulation: a layout that
+ * rearranges itself while you are trying to read it is actively hostile, and
+ * the reason to drag here is to uncover a label, not to re-solve the physics.
  */
 
-import { useMemo } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   forceCenter,
   forceCollide,
@@ -34,7 +40,6 @@ interface GraphNode extends SimulationNodeDatum {
   name: string;
   type: string;
   importance: number;
-  /** Which registers mention this concept. */
   stateEvidence: number;
   grassrootsEvidence: number;
 }
@@ -51,7 +56,13 @@ const REGISTER_COLOR: Record<KnowledgeGraphEdgeRow["register"], string> = {
   unattributed: "var(--border-strong)",
 };
 
-/** Classify a node by the balance of evidence behind it. */
+const REGISTER_LABEL: Record<KnowledgeGraphEdgeRow["register"], string> = {
+  state: "Only officials use this",
+  grassroots: "Only the public uses this",
+  shared: "Both registers use this",
+  unattributed: "Register unknown",
+};
+
 function nodeRegister(node: GraphNode): KnowledgeGraphEdgeRow["register"] {
   const hasState = node.stateEvidence > 0;
   const hasGrassroots = node.grassrootsEvidence > 0;
@@ -61,39 +72,52 @@ function nodeRegister(node: GraphNode): KnowledgeGraphEdgeRow["register"] {
   return "unattributed";
 }
 
+interface Viewport {
+  x: number;
+  y: number;
+  scale: number;
+}
+
+const WIDTH = 720;
+
 export function KnowledgeGraph({
   edges,
-  height = 380,
+  height = 420,
   maxNodes = 60,
 }: {
   edges: KnowledgeGraphEdgeRow[];
   height?: number;
   maxNodes?: number;
 }) {
-  const width = 720;
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, scale: 1 });
+  const [selected, setSelected] = useState<string | null>(null);
 
-  /*
-   * Build the graph and run the layout in one memo.
+  /**
+   * Whether a background pan is in progress.
    *
-   * The simulation is deterministic and synchronous — it is run to convergence
-   * with `.tick()` rather than animated — so it is a pure function of the edge
-   * set and belongs in render, not in an effect. Running it in an effect and
-   * calling setState to show the result would mean rendering the graph twice on
-   * every mount, once with every node stacked at the origin.
-   *
-   * Nodes are ranked by importance and truncated: beyond about sixty, a force
-   * layout becomes a hairball that communicates nothing.
+   * State rather than a read of the drag ref, because the cursor has to change
+   * when the drag starts — and a ref does not trigger the re-render that would
+   * apply it.
    */
+  const [panning, setPanning] = useState(false);
+
+  /** Nodes the user has dragged, keyed by id. Overrides the computed layout. */
+  const [pinned, setPinned] = useState<Map<string, { x: number; y: number }>>(new Map());
+
+  const drag = useRef<
+    | { kind: "pan"; startX: number; startY: number; originX: number; originY: number }
+    | { kind: "node"; id: string; startX: number; startY: number; originX: number; originY: number }
+    | null
+  >(null);
+
+  // Layout runs once per edge set, synchronously. See the note in the header.
   const { nodes, links } = useMemo(() => {
     const nodeMap = new Map<string, GraphNode>();
 
     const record = (
-      id: string,
-      name: string,
-      type: string,
-      importance: number,
-      state: number,
-      grassroots: number,
+      id: string, name: string, type: string,
+      importance: number, state: number, grassroots: number,
     ) => {
       const existing = nodeMap.get(id);
       if (existing) {
@@ -101,14 +125,7 @@ export function KnowledgeGraph({
         existing.grassrootsEvidence += grassroots;
         return;
       }
-      nodeMap.set(id, {
-        id,
-        name,
-        type,
-        importance,
-        stateEvidence: state,
-        grassrootsEvidence: grassroots,
-      });
+      nodeMap.set(id, { id, name, type, importance, stateEvidence: state, grassrootsEvidence: grassroots });
     };
 
     for (const edge of edges) {
@@ -123,40 +140,29 @@ export function KnowledgeGraph({
     const keptIds = new Set(ranked.map((n) => n.id));
 
     const keptLinks: GraphLink[] = edges
-      .filter((edge) => keptIds.has(edge.source_id) && keptIds.has(edge.target_id))
-      .map((edge) => ({
-        source: edge.source_id,
-        target: edge.target_id,
-        register: edge.register,
-        confidence: edge.confidence,
+      .filter((e) => keptIds.has(e.source_id) && keptIds.has(e.target_id))
+      .map((e) => ({
+        source: e.source_id,
+        target: e.target_id,
+        register: e.register,
+        confidence: e.confidence,
       }));
 
     if (ranked.length === 0) return { nodes: ranked, links: keptLinks };
 
-    // -- Layout -----------------------------------------------------------
-    // forceSimulation mutates the node objects, assigning x and y. Because
-    // `ranked` and `keptLinks` were both constructed inside this memo, nothing
-    // outside observes them mid-mutation.
     const simulation = forceSimulation<GraphNode>(ranked)
       .force(
         "link",
         forceLink<GraphNode, GraphLink>(keptLinks)
-          .id((node) => node.id)
-          // Higher-confidence edges pull harder, so well-evidenced
-          // relationships dominate the layout over incidental co-occurrences.
-          .strength((link) => 0.08 + link.confidence * 0.25)
-          .distance(70),
+          .id((n) => n.id)
+          .strength((l) => 0.08 + l.confidence * 0.25)
+          .distance(80),
       )
-      .force("charge", forceManyBody<GraphNode>().strength(-180))
-      .force("center", forceCenter(width / 2, height / 2))
-      // Collision radius tracks the drawn radius, so labels have room and
-      // circles do not overlap into an unreadable mass.
-      .force("collide", forceCollide<GraphNode>((node) => radiusFor(node) + 10))
+      .force("charge", forceManyBody<GraphNode>().strength(-220))
+      .force("center", forceCenter(WIDTH / 2, height / 2))
+      .force("collide", forceCollide<GraphNode>((n) => radiusFor(n) + 12))
       .stop();
 
-    // Run to convergence in one go. d3's own tick loop would animate for
-    // several seconds to reach the same arrangement, and a dashboard panel that
-    // takes five seconds to settle is a distraction rather than a feature.
     const iterations = Math.ceil(
       Math.log(simulation.alphaMin()) / Math.log(1 - simulation.alphaDecay()),
     );
@@ -165,88 +171,275 @@ export function KnowledgeGraph({
     return { nodes: ranked, links: keptLinks };
   }, [edges, maxNodes, height]);
 
+  /** Neighbours of the selected node, for the focus dimming. */
+  const neighbourhood = useMemo(() => {
+    if (!selected) return null;
+    const ids = new Set<string>([selected]);
+    for (const link of links) {
+      const source = typeof link.source === "object" ? (link.source as GraphNode).id : String(link.source);
+      const target = typeof link.target === "object" ? (link.target as GraphNode).id : String(link.target);
+      if (source === selected) ids.add(target);
+      if (target === selected) ids.add(source);
+    }
+    return ids;
+  }, [selected, links]);
+
+  const positionOf = useCallback(
+    (node: GraphNode) => pinned.get(node.id) ?? { x: node.x ?? 0, y: node.y ?? 0 },
+    [pinned],
+  );
+
+  /** Convert a pointer event to SVG user space, accounting for pan and zoom. */
+  const toGraphSpace = useCallback(
+    (clientX: number, clientY: number) => {
+      const svg = svgRef.current;
+      if (!svg) return { x: 0, y: 0 };
+      const rect = svg.getBoundingClientRect();
+      // The SVG scales to its container, so convert through the viewBox first.
+      const vx = ((clientX - rect.left) / rect.width) * WIDTH;
+      const vy = ((clientY - rect.top) / rect.height) * height;
+      return { x: (vx - viewport.x) / viewport.scale, y: (vy - viewport.y) / viewport.scale };
+    },
+    [viewport, height],
+  );
+
+  function onPointerDown(event: React.PointerEvent<SVGSVGElement>) {
+    (event.target as Element).setPointerCapture?.(event.pointerId);
+
+    const nodeId = (event.target as Element).closest("[data-node-id]")?.getAttribute("data-node-id");
+
+    if (nodeId) {
+      const node = nodes.find((n) => n.id === nodeId);
+      if (!node) return;
+      const position = positionOf(node);
+      drag.current = {
+        kind: "node",
+        id: nodeId,
+        startX: event.clientX,
+        startY: event.clientY,
+        originX: position.x,
+        originY: position.y,
+      };
+      return;
+    }
+
+    drag.current = {
+      kind: "pan",
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: viewport.x,
+      originY: viewport.y,
+    };
+    setPanning(true);
+  }
+
+  function onPointerMove(event: React.PointerEvent<SVGSVGElement>) {
+    const state = drag.current;
+    if (!state) return;
+
+    const svg = svgRef.current;
+    if (!svg) return;
+    const rect = svg.getBoundingClientRect();
+    const scaleX = WIDTH / rect.width;
+    const scaleY = height / rect.height;
+
+    if (state.kind === "pan") {
+      setViewport((v) => ({
+        ...v,
+        x: state.originX + (event.clientX - state.startX) * scaleX,
+        y: state.originY + (event.clientY - state.startY) * scaleY,
+      }));
+      return;
+    }
+
+    const dx = ((event.clientX - state.startX) * scaleX) / viewport.scale;
+    const dy = ((event.clientY - state.startY) * scaleY) / viewport.scale;
+
+    setPinned((previous) => {
+      const next = new Map(previous);
+      next.set(state.id, { x: state.originX + dx, y: state.originY + dy });
+      return next;
+    });
+  }
+
+  function onPointerUp(event: React.PointerEvent<SVGSVGElement>) {
+    const state = drag.current;
+    drag.current = null;
+    setPanning(false);
+
+    // A pointer-down and -up in the same place on a node is a click, not a drag.
+    if (
+      state?.kind === "node" &&
+      Math.abs(event.clientX - state.startX) < 4 &&
+      Math.abs(event.clientY - state.startY) < 4
+    ) {
+      setSelected((current) => (current === state.id ? null : state.id));
+    }
+  }
+
+  function onWheel(event: React.WheelEvent<SVGSVGElement>) {
+    event.preventDefault();
+
+    const point = toGraphSpace(event.clientX, event.clientY);
+    const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+
+    setViewport((v) => {
+      const scale = Math.min(6, Math.max(0.3, v.scale * factor));
+      // Keep the point under the cursor fixed while zooming — zooming about the
+      // centre instead makes it impossible to inspect anything near an edge.
+      return { scale, x: v.x + point.x * (v.scale - scale), y: v.y + point.y * (v.scale - scale) };
+    });
+  }
+
+  function reset() {
+    setPanning(false);
+    setViewport({ x: 0, y: 0, scale: 1 });
+    setPinned(new Map());
+    setSelected(null);
+  }
+
   if (nodes.length === 0) return null;
+
+  const selectedNode = selected ? nodes.find((n) => n.id === selected) ?? null : null;
 
   return (
     <div>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[11.5px]" style={{ color: "var(--text-tertiary)" }}>
+          Drag to pan · scroll to zoom · drag a concept to move it · click to isolate
+        </p>
+        <button
+          type="button"
+          onClick={reset}
+          className="rounded-md border px-2 py-0.5 text-[11.5px] font-medium"
+          style={{
+            borderColor: "var(--border-default)",
+            background: "var(--surface-base)",
+            color: "var(--text-secondary)",
+          }}
+        >
+          Reset view
+        </button>
+      </div>
+
       <svg
-        viewBox={`0 0 ${width} ${height}`}
+        ref={svgRef}
+        viewBox={`0 0 ${WIDTH} ${height}`}
         width="100%"
         height={height}
         role="img"
         aria-label={
-          `Force-directed graph of ${nodes.length} cultural concepts connected by ${links.length} ` +
-          `co-occurrence relationships. Concepts are coloured by whether they appear in official ` +
-          `communication, public discourse, or both.`
+          `Network of ${nodes.length} concepts from the corpus, joined by ${links.length} ` +
+          `co-occurrence links. Blue concepts appear only in official communication, ` +
+          `amber only in public discourse, green in both.`
         }
-        style={{ display: "block", background: "var(--surface-base)", borderRadius: "var(--radius-md)" }}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerLeave={onPointerUp}
+        onWheel={onWheel}
+        onDoubleClick={reset}
+        style={{
+          display: "block",
+          background: "var(--surface-base)",
+          borderRadius: "var(--radius-md)",
+          cursor: panning ? "grabbing" : "grab",
+          touchAction: "none",
+        }}
       >
-        <g>
-          {links.map((link, index) => {
-            const source = link.source as GraphNode;
-            const target = link.target as GraphNode;
-            if (typeof source !== "object" || typeof target !== "object") return null;
+        <g transform={`translate(${viewport.x},${viewport.y}) scale(${viewport.scale})`}>
+          <g>
+            {links.map((link, index) => {
+              const source = link.source as GraphNode;
+              const target = link.target as GraphNode;
+              if (typeof source !== "object" || typeof target !== "object") return null;
 
-            return (
-              <line
-                key={index}
-                x1={source.x ?? 0}
-                y1={source.y ?? 0}
-                x2={target.x ?? 0}
-                y2={target.y ?? 0}
-                stroke={REGISTER_COLOR[link.register]}
-                strokeOpacity={0.15 + link.confidence * 0.35}
-                strokeWidth={0.5 + link.confidence * 1.5}
-              />
-            );
-          })}
-        </g>
+              const sourcePosition = positionOf(source);
+              const targetPosition = positionOf(target);
 
-        <g>
-          {nodes.map((node) => {
-            const register = nodeRegister(node);
-            const radius = radiusFor(node);
+              const dimmed =
+                neighbourhood !== null &&
+                !(neighbourhood.has(source.id) && neighbourhood.has(target.id));
 
-            return (
-              <g key={node.id} transform={`translate(${node.x ?? 0},${node.y ?? 0})`}>
-                <circle
-                  r={radius}
-                  fill={REGISTER_COLOR[register]}
-                  fillOpacity={0.85}
-                  stroke="var(--surface-raised)"
-                  strokeWidth={1.5}
+              return (
+                <line
+                  key={index}
+                  x1={sourcePosition.x}
+                  y1={sourcePosition.y}
+                  x2={targetPosition.x}
+                  y2={targetPosition.y}
+                  stroke={REGISTER_COLOR[link.register]}
+                  strokeOpacity={dimmed ? 0.04 : 0.15 + link.confidence * 0.35}
+                  strokeWidth={(0.5 + link.confidence * 1.5) / viewport.scale}
+                />
+              );
+            })}
+          </g>
+
+          <g>
+            {nodes.map((node) => {
+              const register = nodeRegister(node);
+              const radius = radiusFor(node);
+              const position = positionOf(node);
+              const dimmed = neighbourhood !== null && !neighbourhood.has(node.id);
+              const isSelected = node.id === selected;
+
+              return (
+                <g
+                  key={node.id}
+                  data-node-id={node.id}
+                  transform={`translate(${position.x},${position.y})`}
+                  style={{ cursor: "pointer", opacity: dimmed ? 0.12 : 1 }}
                 >
-                  <title>
-                    {`${node.name} (${node.type}) — importance ${node.importance.toFixed(2)}, ` +
-                      `${node.stateEvidence} state / ${node.grassrootsEvidence} grassroots mentions`}
-                  </title>
-                </circle>
-                {/* Label only the larger nodes; labelling all sixty is noise. */}
-                {radius >= 7 ? (
-                  <text
-                    y={radius + 10}
-                    textAnchor="middle"
-                    fontSize={9.5}
-                    fill="var(--text-secondary)"
-                    style={{ paintOrder: "stroke", stroke: "var(--surface-base)", strokeWidth: 3 }}
-                  >
-                    {node.name.length > 22 ? `${node.name.slice(0, 21)}…` : node.name}
-                  </text>
-                ) : null}
-              </g>
-            );
-          })}
+                  <circle
+                    r={radius}
+                    fill={REGISTER_COLOR[register]}
+                    fillOpacity={0.85}
+                    stroke={isSelected ? "var(--text-primary)" : "var(--surface-raised)"}
+                    strokeWidth={(isSelected ? 2.5 : 1.5) / viewport.scale}
+                  />
+                  {/* Labels stay a constant on-screen size as you zoom, so
+                      zooming in reveals more of them rather than magnifying
+                      the few already visible. */}
+                  {radius >= 7 || isSelected || viewport.scale > 1.6 ? (
+                    <text
+                      y={radius + 10 / viewport.scale}
+                      textAnchor="middle"
+                      fontSize={9.5 / viewport.scale}
+                      fill="var(--text-secondary)"
+                      style={{
+                        paintOrder: "stroke",
+                        stroke: "var(--surface-base)",
+                        strokeWidth: 3 / viewport.scale,
+                        pointerEvents: "none",
+                      }}
+                    >
+                      {node.name.length > 26 ? `${node.name.slice(0, 25)}…` : node.name}
+                    </text>
+                  ) : null}
+                </g>
+              );
+            })}
+          </g>
         </g>
       </svg>
 
+      {selectedNode ? (
+        <div
+          className="mt-2 rounded-md border px-3 py-2"
+          style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)" }}
+        >
+          <p className="text-[13px] font-semibold">{selectedNode.name}</p>
+          <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-tertiary)" }}>
+            {selectedNode.type} · {REGISTER_LABEL[nodeRegister(selectedNode)]} ·{" "}
+            {selectedNode.stateEvidence} official / {selectedNode.grassrootsEvidence} public mentions ·{" "}
+            {(neighbourhood?.size ?? 1) - 1} connected concepts
+          </p>
+        </div>
+      ) : null}
+
       <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5">
-        {(
-          [
-            ["state", "Official only"],
-            ["grassroots", "Public only"],
-            ["shared", "Both registers"],
-          ] as const
-        ).map(([key, label]) => (
+        {(["state", "grassroots", "shared"] as const).map((key) => (
           <li key={key} className="flex items-center gap-1.5">
             <span
               className="h-2.5 w-2.5 shrink-0 rounded-full"
@@ -254,7 +447,7 @@ export function KnowledgeGraph({
               aria-hidden
             />
             <span className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-              {label}
+              {REGISTER_LABEL[key]}
             </span>
           </li>
         ))}

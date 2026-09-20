@@ -151,7 +151,7 @@ export function TopicRiver({
               style={{ background: band.color }}
               aria-hidden
             />
-            <span className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+            <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
               {band.name}
             </span>
           </li>

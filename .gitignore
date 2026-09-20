@@ -41,6 +41,14 @@ yarn-error.log*
 /.cache
 /data/snapshots
 
-# source reference material (kept local, as originally configured)
-/live_digital_ethnography_mockup.html
-/VIT-IND-13.docx
+# source reference material
+# The mockup and the specification are tracked deliberately — they are the
+# reference this implementation is judged against. They were committed before
+# these rules existed, so the rules never applied to them; left here as a note
+# rather than deleted, because re-adding them is a decision, not an accident.
+
+# office lock files — per-session, per-machine, meaningless to anyone else
+.~lock.*#
+~$*.docx
+~$*.xlsx
+~$*.pptx

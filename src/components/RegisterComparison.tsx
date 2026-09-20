@@ -72,7 +72,7 @@ export function RegisterComparison({ topics }: { topics: RegisterComparisonTopic
       </ul>
 
       <p
-        className="border-t px-4 py-2.5 text-[11.5px] leading-relaxed"
+        className="border-t px-4 py-2.5 text-xs leading-relaxed"
         style={{ borderColor: "var(--border-subtle)", color: "var(--text-tertiary)" }}
       >
         Ordered by how little vocabulary the two sides share, widest gap first.
@@ -104,14 +104,14 @@ function SubjectFinding({
   return (
     <li className="border-b px-4 py-4 last:border-b-0" style={{ borderColor: "var(--border-subtle)" }}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="text-[13.5px] font-semibold">{topic.topicName}</h3>
+        <h3 className="text-md font-semibold">{topic.topicName}</h3>
         <div className="flex items-center gap-2">
           {rank === 1 && total > 1 ? (
             <Badge tone="warning" title="The two registers share less vocabulary here than on any other subject.">
               widest gap
             </Badge>
           ) : null}
-          <span className="tabular text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+          <span className="tabular text-xs" style={{ color: "var(--text-tertiary)" }}>
             {documents} documents
           </span>
         </div>
@@ -120,7 +120,7 @@ function SubjectFinding({
       {/* The finding. */}
       {contrast ? (
         <p
-          className="mt-2 rounded-md px-3 py-2 text-[12.5px] leading-relaxed"
+          className="mt-2 rounded-md px-3 py-2 text-sm leading-relaxed"
           style={{
             background: contrast.kind === "similar" ? "var(--surface-base)" : "var(--accent-subtle)",
             color: contrast.kind === "similar" ? "var(--text-secondary)" : "var(--accent)",
@@ -148,7 +148,7 @@ function SubjectFinding({
 
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
         {contrast ? (
-          <span className="tabular text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+          <span className="tabular text-xs" style={{ color: "var(--text-tertiary)" }}>
             {contrast.sharedTerms} of {contrast.totalTerms} words shared ·{" "}
             {contrast.stateDocuments} official / {contrast.grassrootsDocuments} public
           </span>
@@ -157,7 +157,7 @@ function SubjectFinding({
         )}
         <Link
           href={`/search?q=${encodeURIComponent(searchTerm)}`}
-          className="text-[11.5px] font-medium"
+          className="text-xs font-medium"
         >
           Read the documents →
         </Link>
@@ -183,7 +183,7 @@ function Evidence({
         {label}
       </p>
       {terms.length === 0 ? (
-        <span className="text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+        <span className="text-sm" style={{ color: "var(--text-tertiary)" }}>
           —
         </span>
       ) : (
@@ -191,7 +191,7 @@ function Evidence({
           {terms.slice(0, 6).map((entry) => (
             <span
               key={entry.term}
-              className="rounded px-1.5 py-0.5 text-[12px]"
+              className="rounded px-1.5 py-0.5 text-sm"
               style={{ background, color }}
               title={`${entry.occurrences} occurrences in this subject · distinctiveness z=${entry.distinctiveness.toFixed(1)}`}
             >
@@ -229,10 +229,10 @@ export function GlobalVocabularyList({
   return (
     <div>
       <div className="px-4 pb-1 pt-3">
-        <h3 className="text-[12.5px] font-semibold" style={{ color }}>
+        <h3 className="text-sm font-semibold" style={{ color }}>
           {title}
         </h3>
-        <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-tertiary)" }}>
+        <p className="mt-0.5 text-xs" style={{ color: "var(--text-tertiary)" }}>
           {subtitle}
         </p>
       </div>
@@ -241,19 +241,19 @@ export function GlobalVocabularyList({
         {rows.slice(0, 12).map((row, index) => (
           <li key={row.term} className="flex items-center gap-2 py-1">
             <span
-              className="tabular w-4 shrink-0 text-right text-[10.5px]"
+              className="tabular w-4 shrink-0 text-right text-2xs"
               style={{ color: "var(--text-tertiary)" }}
             >
               {index + 1}
             </span>
-            <span className="w-32 shrink-0 truncate text-[12.5px] font-medium">{row.term}</span>
+            <span className="w-32 shrink-0 truncate text-sm font-medium">{row.term}</span>
             <span
               className="h-1.5 shrink-0 rounded-full"
               style={{ width: `${(Math.abs(row.gap) / maxGap) * 88}px`, background: color }}
               aria-hidden
             />
             <span
-              className="tabular ml-auto shrink-0 text-[11px]"
+              className="tabular ml-auto shrink-0 text-xs"
               style={{ color: "var(--text-tertiary)" }}
               title={`${row.state_count} official / ${row.grassroots_count} public occurrences`}
             >
@@ -276,7 +276,7 @@ export function IndependentRankingsNotice() {
       style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)" }}
     >
       <Badge tone="neutral">independent</Badge>
-      <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+      <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
         Two separate rankings of the whole corpus. Position <em>n</em> in one has
         nothing to do with position <em>n</em> in the other — for a comparison
         that reads across, use the per-subject panel above.

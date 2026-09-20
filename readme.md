@@ -1,6 +1,6 @@
 # Live Digital Ethnography
 
-**VIT-IND-13 — AI-based tracking of state rhetoric vs grassroots lexicons**
+**AI-assisted tracking of state rhetoric against grassroots lexicons**
 
 A streaming platform that collects public political discourse, models how its
 topics and vocabulary change over time, and measures the distance between how

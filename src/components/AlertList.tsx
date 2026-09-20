@@ -65,15 +65,15 @@ export function AlertList({ alerts }: { alerts: RealTimeAlert[] }) {
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge tone={toneFor(alert.severity)}>{alert.severity}</Badge>
-                  <span className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                  <span className="text-xs" style={{ color: "var(--text-tertiary)" }}>
                     {TRIGGER_LABEL[alert.trigger_type] ?? alert.trigger_type}
                   </span>
-                  <span className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                  <span className="text-xs" style={{ color: "var(--text-tertiary)" }}>
                     · {new Date(alert.generated_date).toISOString().slice(0, 16).replace("T", " ")}
                   </span>
                 </div>
-                <p className="mt-1 text-[13px] font-medium">{alert.title}</p>
-                <p className="mt-0.5 text-[12px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                <p className="mt-1 text-md font-medium">{alert.title}</p>
+                <p className="mt-0.5 text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
                   {alert.description}
                 </p>
               </div>
@@ -86,7 +86,7 @@ export function AlertList({ alerts }: { alerts: RealTimeAlert[] }) {
                     type="button"
                     onClick={() => onAcknowledge(alert.alert_id)}
                     disabled={pending}
-                    className="rounded-md border px-2 py-1 text-[11.5px] font-medium disabled:opacity-60"
+                    className="rounded-md border px-2 py-1 text-xs font-medium disabled:opacity-60"
                     style={{
                       borderColor: "var(--border-default)",
                       background: "var(--surface-base)",

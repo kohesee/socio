@@ -33,7 +33,7 @@ export function Badge({
   return (
     <span
       title={title}
-      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap"
+      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap"
       style={{ background: style.background, color: style.color, border: `1px solid ${style.border}` }}
     >
       {children}
@@ -59,7 +59,7 @@ export function RegisterBadge({ register }: { register: AuthorType }) {
   const style = REGISTER_STYLE[register];
   return (
     <span
-      className="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+      className="inline-flex items-center rounded px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap"
       style={style}
     >
       {REGISTER_LABEL[register]}

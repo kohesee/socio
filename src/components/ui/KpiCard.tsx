@@ -32,7 +32,7 @@ export function KpiCard({
         <p className="eyebrow">{label}</p>
         <div className="mt-1.5 flex items-end justify-between gap-3">
           <span
-            className="tabular text-[26px] font-semibold leading-none tracking-tight"
+            className="tabular text-3xl font-semibold leading-none tracking-tight"
             style={{ color: valueColor }}
           >
             {typeof value === "number" ? value.toLocaleString() : value}
@@ -41,7 +41,7 @@ export function KpiCard({
             <Sparkline values={trend.values} label={trend.label} color={valueColor} width={76} height={24} />
           ) : null}
         </div>
-        <p className="mt-1.5 text-[11.5px] leading-snug" style={{ color: "var(--text-tertiary)" }}>
+        <p className="mt-1.5 text-xs leading-snug" style={{ color: "var(--text-tertiary)" }}>
           {context}
         </p>
       </div>

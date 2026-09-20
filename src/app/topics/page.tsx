@@ -79,7 +79,7 @@ export default async function TopicsPage() {
   return (
     <div className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6">
       <header className="mb-4">
-        <h1 className="text-[22px] font-semibold tracking-tight">Topic Evolution</h1>
+        <h1 className="text-xl font-semibold tracking-tight">Topic Evolution</h1>
       </header>
 
       <PageExplainer
@@ -164,7 +164,7 @@ export default async function TopicsPage() {
                           </div>
                         ) : null}
                       </td>
-                      <td className="max-w-[260px] text-[11.5px]" style={{ color: "var(--text-tertiary)" }}>
+                      <td className="max-w-[260px] text-xs" style={{ color: "var(--text-tertiary)" }}>
                         {topic.terms.slice(0, 6).map((t) => t.term).join(", ") || "—"}
                       </td>
                       <td className="tabular text-right">{topic.total.toLocaleString()}</td>
@@ -251,7 +251,7 @@ function RegisterBalanceBar({
           aria-hidden
         />
       </div>
-      <p className="mt-1 text-[10.5px]" style={{ color: "var(--text-tertiary)" }}>
+      <p className="mt-1 text-2xs" style={{ color: "var(--text-tertiary)" }}>
         {Math.abs(balance) < 0.1
           ? "balanced"
           : isState

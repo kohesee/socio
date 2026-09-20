@@ -50,9 +50,9 @@ export function LoginForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} className="flex flex-col gap-3.5">
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor="email" className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+    <form onSubmit={onSubmit} className="flex flex-col gap-4">
+      <div className="field">
+        <label htmlFor="email" className="field-label">
           Email
         </label>
         <input
@@ -62,17 +62,13 @@ export function LoginForm() {
           required
           value={email}
           onChange={(event) => setEmail(event.target.value)}
-          className="rounded-md border px-3 py-2 text-[13px] outline-none"
-          style={{
-            borderColor: "var(--border-default)",
-            background: "var(--surface-base)",
-            color: "var(--text-primary)",
-          }}
+          className="input"
+          placeholder="you@institution.edu"
         />
       </div>
 
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor="password" className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+      <div className="field">
+        <label htmlFor="password" className="field-label">
           Password
         </label>
         <input
@@ -82,31 +78,17 @@ export function LoginForm() {
           required
           value={password}
           onChange={(event) => setPassword(event.target.value)}
-          className="rounded-md border px-3 py-2 text-[13px] outline-none"
-          style={{
-            borderColor: "var(--border-default)",
-            background: "var(--surface-base)",
-            color: "var(--text-primary)",
-          }}
+          className="input"
         />
       </div>
 
       {error ? (
-        <p
-          role="alert"
-          className="rounded-md px-3 py-2 text-[12px]"
-          style={{ background: "var(--status-danger-subtle)", color: "var(--status-danger)" }}
-        >
+        <p role="alert" className="notice notice-error">
           {error}
         </p>
       ) : null}
 
-      <button
-        type="submit"
-        disabled={pending}
-        className="mt-1 rounded-md px-3 py-2 text-[13px] font-semibold transition-opacity disabled:opacity-60"
-        style={{ background: "var(--accent)", color: "#ffffff" }}
-      >
+      <button type="submit" disabled={pending} className="btn btn-primary mt-1">
         {pending ? "Signing in…" : "Sign in"}
       </button>
     </form>

@@ -329,7 +329,7 @@ export function KnowledgeGraph({
     <div>
       {attributed > 0 ? (
         <p
-          className="mb-2.5 rounded-md px-3 py-2 text-[12px] leading-relaxed"
+          className="mb-2.5 rounded-md px-3 py-2 text-sm leading-relaxed"
           style={{ background: "var(--surface-base)", color: "var(--text-secondary)" }}
         >
           {shared.length === 0 ? (
@@ -355,13 +355,13 @@ export function KnowledgeGraph({
       ) : null}
 
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[11.5px]" style={{ color: "var(--text-tertiary)" }}>
+        <p className="text-xs" style={{ color: "var(--text-tertiary)" }}>
           Drag to pan · scroll to zoom · drag a concept to move it · click to isolate
         </p>
         <button
           type="button"
           onClick={reset}
-          className="rounded-md border px-2 py-0.5 text-[11.5px] font-medium"
+          className="rounded-md border px-2 py-0.5 text-xs font-medium"
           style={{
             borderColor: "var(--border-default)",
             background: "var(--surface-base)",
@@ -479,8 +479,8 @@ export function KnowledgeGraph({
           className="mt-2 rounded-md border px-3 py-2"
           style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)" }}
         >
-          <p className="text-[13px] font-semibold">{selectedNode.name}</p>
-          <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-tertiary)" }}>
+          <p className="text-md font-semibold">{selectedNode.name}</p>
+          <p className="mt-0.5 text-xs" style={{ color: "var(--text-tertiary)" }}>
             {selectedNode.type} · {REGISTER_LABEL[nodeRegister(selectedNode)]} ·{" "}
             {selectedNode.stateEvidence} official / {selectedNode.grassrootsEvidence} public mentions ·{" "}
             {(neighbourhood?.size ?? 1) - 1} connected concepts
@@ -496,7 +496,7 @@ export function KnowledgeGraph({
               style={{ background: REGISTER_COLOR[key] }}
               aria-hidden
             />
-            <span className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+            <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
               {REGISTER_LABEL[key]}
             </span>
           </li>

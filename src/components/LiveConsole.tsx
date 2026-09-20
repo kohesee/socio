@@ -82,7 +82,7 @@ export function LiveConsole({
         style={{ borderColor: "var(--border-subtle)" }}
       >
         <span className="eyebrow">Stage log</span>
-        <span className="flex items-center gap-1.5 text-[10.5px]" style={{ color: "var(--text-tertiary)" }}>
+        <span className="flex items-center gap-1.5 text-2xs" style={{ color: "var(--text-tertiary)" }}>
           <span
             className="h-1.5 w-1.5 rounded-full"
             style={{ background: connected ? "var(--status-success)" : "var(--border-strong)" }}

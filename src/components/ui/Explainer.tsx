@@ -57,13 +57,13 @@ export function PageExplainer({
           style={{ background: "var(--status-warning-subtle)" }}
         >
           <span
-            className="mt-px shrink-0 text-[11px] font-bold"
+            className="mt-px shrink-0 text-xs font-bold"
             style={{ color: "var(--status-warning)" }}
             aria-hidden
           >
             !
           </span>
-          <p className="text-[12px] leading-relaxed" style={{ color: "var(--status-warning)" }}>
+          <p className="text-sm leading-relaxed" style={{ color: "var(--status-warning)" }}>
             {caveat}
           </p>
         </div>
@@ -84,7 +84,7 @@ function Slot({
   return (
     <div className="px-4 py-3" style={{ background }}>
       <p className="eyebrow mb-1">{label}</p>
-      <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+      <p className="text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
         {children}
       </p>
     </div>
@@ -100,7 +100,7 @@ function Slot({
 export function PanelNote({ children }: { children: ReactNode }) {
   return (
     <p
-      className="border-b px-4 py-2 text-[11.5px] leading-relaxed"
+      className="border-b px-4 py-2 text-xs leading-relaxed"
       style={{ borderColor: "var(--border-subtle)", color: "var(--text-tertiary)" }}
     >
       {children}

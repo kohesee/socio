@@ -203,11 +203,11 @@ export function Legend({
             style={{ background: item.color }}
             aria-hidden
           />
-          <span className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+          <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
             {item.label}
           </span>
           {item.note ? (
-            <span className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+            <span className="text-xs" style={{ color: "var(--text-tertiary)" }}>
               {item.note}
             </span>
           ) : null}
@@ -238,7 +238,7 @@ export function Sparkline({
 }) {
   if (values.length < 2) {
     return (
-      <span className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+      <span className="text-xs" style={{ color: "var(--text-tertiary)" }}>
         —
       </span>
     );

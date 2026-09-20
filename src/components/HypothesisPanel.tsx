@@ -93,7 +93,7 @@ const VERDICT_STYLE: Record<
 export function HypothesisPanel({ hypotheses }: { hypotheses: HypothesisWithRun[] }) {
   if (hypotheses.length === 0) {
     return (
-      <p className="px-4 py-6 text-center text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+      <p className="px-4 py-6 text-center text-sm" style={{ color: "var(--text-tertiary)" }}>
         No hypotheses registered.
       </p>
     );
@@ -107,7 +107,7 @@ export function HypothesisPanel({ hypotheses }: { hypotheses: HypothesisWithRun[
         ))}
       </ul>
       <p
-        className="border-t px-4 py-2.5 text-[11px] leading-relaxed"
+        className="border-t px-4 py-2.5 text-xs leading-relaxed"
         style={{ borderColor: "var(--border-subtle)", color: "var(--text-tertiary)" }}
       >
         Both series in each test are daily aggregates of the same corpus, so
@@ -139,14 +139,14 @@ function HypothesisRow({ hypothesis }: { hypothesis: HypothesisWithRun }) {
       style={{ borderColor: "var(--border-subtle)" }}
     >
       <div className="flex items-start justify-between gap-3">
-        <p className="text-[12.5px] font-medium leading-snug">{hypothesis.statement}</p>
+        <p className="text-sm font-medium leading-snug">{hypothesis.statement}</p>
         {style ? <Badge tone={style.tone}>{style.label}</Badge> : null}
       </div>
 
       {/* The verdict. */}
       {latest?.verdict ? (
         <p
-          className="mt-2 rounded-md px-3 py-2 text-[12px] leading-relaxed"
+          className="mt-2 rounded-md px-3 py-2 text-sm leading-relaxed"
           style={{ background: style?.background, color: style?.color }}
         >
           {latest.verdict}
@@ -154,18 +154,18 @@ function HypothesisRow({ hypothesis }: { hypothesis: HypothesisWithRun }) {
       ) : latest ? (
         // A run predating the correction. Say so rather than silently showing r,
         // which is the presentation this rewrite exists to remove.
-        <p className="mt-2 text-[11.5px]" style={{ color: "var(--text-tertiary)" }}>
+        <p className="mt-2 text-xs" style={{ color: "var(--text-tertiary)" }}>
           Last tested before the autocorrelation correction was added &mdash;
           re-run for a verdict.
         </p>
       ) : (
-        <p className="mt-2 text-[11.5px]" style={{ color: "var(--text-tertiary)" }}>
+        <p className="mt-2 text-xs" style={{ color: "var(--text-tertiary)" }}>
           Not yet tested.
         </p>
       )}
 
       {/* What was actually compared. */}
-      <p className="mt-2 text-[11px] leading-relaxed" style={{ color: "var(--text-tertiary)" }}>
+      <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--text-tertiary)" }}>
         Compares <strong>{describeMetric(hypothesis.metric_a)}</strong> against{" "}
         <strong>{describeMetric(hypothesis.metric_b)}</strong>
         {hypothesis.lag_days !== 0
@@ -176,7 +176,7 @@ function HypothesisRow({ hypothesis }: { hypothesis: HypothesisWithRun }) {
       {/* The evidence. */}
       {latest ? (
         <p
-          className="tabular mt-1.5 text-[11px]"
+          className="tabular mt-1.5 text-xs"
           style={{ color: "var(--text-tertiary)" }}
           title="r is the correlation coefficient. The independent count corrects the raw day count for the fact that consecutive days largely repeat each other."
         >
@@ -192,7 +192,7 @@ function HypothesisRow({ hypothesis }: { hypothesis: HypothesisWithRun }) {
 
       {result ? (
         <p
-          className="mt-2 rounded-md px-2.5 py-1.5 text-[11.5px] leading-relaxed"
+          className="mt-2 rounded-md px-2.5 py-1.5 text-xs leading-relaxed"
           style={{
             background: result.ok ? "var(--status-info-subtle)" : "var(--status-warning-subtle)",
             color: result.ok ? "var(--status-info)" : "var(--status-warning)",
@@ -206,7 +206,7 @@ function HypothesisRow({ hypothesis }: { hypothesis: HypothesisWithRun }) {
         type="button"
         onClick={onRun}
         disabled={pending}
-        className="mt-2.5 rounded-md border px-2.5 py-1 text-[12px] font-medium transition-colors disabled:opacity-60"
+        className="mt-2.5 rounded-md border px-2.5 py-1 text-sm font-medium transition-colors disabled:opacity-60"
         style={{
           borderColor: "var(--border-default)",
           background: "var(--surface-base)",

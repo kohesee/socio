@@ -1,17 +1,22 @@
 "use client";
 
 /**
- * Application header: identity, corpus search, simulation banner, account.
+ * Application header: identity, corpus search, simulation state, account.
  *
  * The mockup carries a "Microsoft" wordmark here. It is replaced with the
- * project's own identity — this platform publishes findings about political
- * language, and badging it with an unrelated company's brand would misattribute
- * who stands behind those findings.
+ * platform's own identity — this publishes findings about political language,
+ * and badging it with an unrelated company's brand would misattribute who
+ * stands behind those findings.
+ *
+ * The internal project code that used to sit in this slot is gone too. It meant
+ * nothing to anyone outside the team and read as a build artefact left in the
+ * product; the platform is named by what it does.
  */
 
 import { useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
 import Link from "next/link";
+import { Wordmark } from "./Wordmark";
 
 export function Header({
   researcherName,
@@ -40,25 +45,21 @@ export function Header({
 
   return (
     <header
-      className="flex h-14 shrink-0 items-center gap-4 border-b px-4"
+      className="flex h-16 shrink-0 items-center gap-3 border-b px-5"
       style={{ borderColor: "var(--border-subtle)", background: "var(--surface-raised)" }}
     >
-      <Link href="/" className="flex items-baseline gap-2.5 no-underline">
-        <span className="text-[15px] font-bold tracking-tight" style={{ color: "var(--accent)" }}>
-          VIT-IND-13
-        </span>
-        <span
-          className="hidden text-[13px] font-semibold sm:inline"
-          style={{ color: "var(--text-primary)" }}
-        >
-          Live Digital Ethnography
-        </span>
+      <Link href="/" className="no-underline" aria-label="Live Digital Ethnography — dashboard">
+        <Wordmark />
       </Link>
 
       {isSimulated ? (
         <span
-          className="hidden items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold md:inline-flex"
-          style={{ background: "var(--status-warning-subtle)", color: "var(--status-warning)" }}
+          className="ml-1 hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-2xs font-semibold md:inline-flex"
+          style={{
+            background: "var(--status-warning-subtle)",
+            color: "var(--status-warning)",
+            borderColor: "color-mix(in srgb, var(--status-warning) 22%, transparent)",
+          }}
           title="No Bright Data API key is configured. The corpus is the bundled synthetic dataset, not live collection — see the README."
         >
           <span
@@ -74,23 +75,33 @@ export function Header({
         <label htmlFor="corpus-search" className="sr-only">
           Search the corpus
         </label>
-        <input
-          id="corpus-search"
-          type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search narratives…"
-          className="w-40 rounded-md border px-3 py-1.5 text-[13px] outline-none transition-[width] focus:w-64"
-          style={{
-            borderColor: "var(--border-default)",
-            background: "var(--surface-base)",
-            color: "var(--text-primary)",
-          }}
-        />
+        <div className="relative">
+          <svg
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2"
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="var(--text-tertiary)"
+            strokeWidth="1.6"
+            aria-hidden
+          >
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="M10.5 10.5 14 14" strokeLinecap="round" />
+          </svg>
+          <input
+            id="corpus-search"
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search the corpus…"
+            className="input w-44 pl-8 transition-[width] focus:w-72"
+          />
+        </div>
       </form>
 
       <div
-        className="flex h-8 w-8 items-center justify-center rounded-full text-[11px] font-bold"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-2xs font-bold"
         style={{ background: "var(--accent-subtle)", color: "var(--accent)" }}
         title={researcherName ?? "Not signed in"}
       >

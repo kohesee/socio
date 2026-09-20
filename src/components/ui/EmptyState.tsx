@@ -26,7 +26,7 @@ export function EmptyState({
   return (
     <div className="flex flex-col items-center justify-center gap-2 px-6 py-10 text-center">
       <div
-        className="flex h-8 w-8 items-center justify-center rounded-full text-[15px]"
+        className="flex h-8 w-8 items-center justify-center rounded-full text-lg"
         style={{
           background: tone === "insufficient" ? "var(--status-warning-subtle)" : "var(--surface-sunken)",
           color: tone === "insufficient" ? "var(--status-warning)" : "var(--text-tertiary)",
@@ -35,11 +35,11 @@ export function EmptyState({
       >
         {tone === "insufficient" ? "!" : "—"}
       </div>
-      <p className="text-[13px] font-medium" style={{ color: "var(--text-secondary)" }}>
+      <p className="text-md font-medium" style={{ color: "var(--text-secondary)" }}>
         {title}
       </p>
       {detail ? (
-        <p className="max-w-md text-[12px] leading-relaxed" style={{ color: "var(--text-tertiary)" }}>
+        <p className="max-w-md text-sm leading-relaxed" style={{ color: "var(--text-tertiary)" }}>
           {detail}
         </p>
       ) : null}
@@ -59,7 +59,7 @@ export function SampleSize({ n, unit = "documents" }: { n: number; unit?: string
   const weak = n < 30;
   return (
     <span
-      className="tabular text-[11px]"
+      className="tabular text-xs"
       style={{ color: weak ? "var(--status-warning)" : "var(--text-tertiary)" }}
       title={
         weak

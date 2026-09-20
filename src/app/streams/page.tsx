@@ -57,7 +57,7 @@ export default async function StreamsPage() {
   return (
     <div className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6">
       <header className="mb-4">
-        <h1 className="text-[22px] font-semibold tracking-tight">Live Streams</h1>
+        <h1 className="text-xl font-semibold tracking-tight">Live Streams</h1>
       </header>
 
       <PageExplainer
@@ -100,7 +100,7 @@ export default async function StreamsPage() {
               ].map((stage, index, all) => (
                 <li key={stage.label} className="flex items-center gap-1">
                   <span
-                    className="rounded-md border px-2.5 py-1.5 text-[12px]"
+                    className="rounded-md border px-2.5 py-1.5 text-sm"
                     style={{
                       borderColor: "var(--accent-border)",
                       background: "var(--accent-subtle)",
@@ -118,7 +118,7 @@ export default async function StreamsPage() {
                 </li>
               ))}
             </ol>
-            <p className="mt-3 text-[11.5px] leading-relaxed" style={{ color: "var(--text-tertiary)" }}>
+            <p className="mt-3 text-xs leading-relaxed" style={{ color: "var(--text-tertiary)" }}>
               The specification names Apache Kafka for the streaming layer. The
               queue here implements the same contract — exclusive claim with a
               visibility lease, explicit acknowledgement, exponential-backoff
@@ -151,20 +151,20 @@ export default async function StreamsPage() {
                       <td>
                         <span className="font-medium">{source.source_name}</span>
                         {source.region ? (
-                          <span className="ml-1.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                          <span className="ml-1.5 text-xs" style={{ color: "var(--text-tertiary)" }}>
                             {source.region}
                           </span>
                         ) : null}
-                        <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                        <div className="mt-0.5 text-xs" style={{ color: "var(--text-tertiary)" }}>
                           {source.last_collected_at
                             ? `last collected ${formatRelative(source.last_collected_at)}`
                             : "never collected"}
                         </div>
                       </td>
-                      <td className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                      <td className="text-sm" style={{ color: "var(--text-secondary)" }}>
                         {SOURCE_TYPE_LABEL[source.source_type] ?? source.source_type}
                       </td>
-                      <td className="text-[11.5px]" style={{ color: "var(--text-tertiary)" }}>
+                      <td className="text-xs" style={{ color: "var(--text-tertiary)" }}>
                         {source.api_type ? API_TYPE_LABEL[source.api_type] ?? source.api_type : "—"}
                       </td>
                       <td className="tabular text-right">{source.document_count.toLocaleString()}</td>

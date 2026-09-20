@@ -95,7 +95,7 @@ export default async function AuditPage() {
   return (
     <div className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6">
       <header className="mb-4">
-        <h1 className="text-[22px] font-semibold tracking-tight">Research Audit</h1>
+        <h1 className="text-xl font-semibold tracking-tight">Research Audit</h1>
       </header>
 
       <PageExplainer
@@ -140,16 +140,16 @@ export default async function AuditPage() {
                 <tbody>
                   {models.map((model) => (
                     <tr key={model.model_id}>
-                      <td className="text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+                      <td className="text-sm" style={{ color: "var(--text-tertiary)" }}>
                         {model.model_type.replace(/_/g, " ")}
                       </td>
                       <td className="font-medium">{model.model_name}</td>
-                      <td className="max-w-[300px] text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                      <td className="max-w-[300px] text-sm" style={{ color: "var(--text-secondary)" }}>
                         {model.algorithm}
                       </td>
-                      <td className="tabular text-[12px]">{model.version}</td>
+                      <td className="tabular text-sm">{model.version}</td>
                       <td className="max-w-[260px]">
-                        <code className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                        <code className="text-xs" style={{ color: "var(--text-tertiary)" }}>
                           {Object.entries(model.parameters)
                             .slice(0, 3)
                             .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
@@ -196,11 +196,11 @@ export default async function AuditPage() {
                     <tr key={row.shift_id}>
                       <td className="font-medium">{row.term}</td>
                       <td className="tabular text-right">{row.shift_score.toFixed(3)}</td>
-                      <td className="tabular text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+                      <td className="tabular text-sm" style={{ color: "var(--text-tertiary)" }}>
                         {row.detection_date}
                       </td>
-                      <td className="text-[12px]">{row.validatedByName ?? "—"}</td>
-                      <td className="tabular text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+                      <td className="text-sm">{row.validatedByName ?? "—"}</td>
+                      <td className="tabular text-sm" style={{ color: "var(--text-tertiary)" }}>
                         {row.validated_at.slice(0, 10)}
                       </td>
                     </tr>
@@ -239,12 +239,12 @@ export default async function AuditPage() {
                           <Badge tone="accent">you</Badge>
                         ) : null}
                         {researcher.research_area ? (
-                          <div className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                          <div className="text-xs" style={{ color: "var(--text-tertiary)" }}>
                             {researcher.research_area}
                           </div>
                         ) : null}
                       </td>
-                      <td className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                      <td className="text-sm" style={{ color: "var(--text-secondary)" }}>
                         {researcher.institution}
                       </td>
                       <td>
@@ -292,9 +292,9 @@ export default async function AuditPage() {
                 <tbody>
                   {runs.map((run) => (
                     <tr key={run.run_id}>
-                      <td className="max-w-[300px] text-[12px]">
+                      <td className="max-w-[300px] text-sm">
                         {run.statement ?? "—"}
-                        <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                        <div className="mt-0.5 text-xs" style={{ color: "var(--text-tertiary)" }}>
                           {run.window_start} → {run.window_end}
                         </div>
                       </td>
@@ -308,7 +308,7 @@ export default async function AuditPage() {
                       >
                         {run.sample_size}
                       </td>
-                      <td className="tabular text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+                      <td className="tabular text-sm" style={{ color: "var(--text-tertiary)" }}>
                         {run.ran_at.slice(0, 16).replace("T", " ")}
                       </td>
                     </tr>
@@ -333,17 +333,17 @@ export default async function AuditPage() {
                 {audit.map((entry) => (
                   <li
                     key={entry.audit_id}
-                    className="flex items-baseline gap-2 border-b px-4 py-2 text-[12px] last:border-b-0"
+                    className="flex items-baseline gap-2 border-b px-4 py-2 text-sm last:border-b-0"
                     style={{ borderColor: "var(--border-subtle)" }}
                   >
-                    <span className="tabular shrink-0 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                    <span className="tabular shrink-0 text-xs" style={{ color: "var(--text-tertiary)" }}>
                       {entry.occurred_at.slice(5, 16).replace("T", " ")}
                     </span>
                     <span className="font-medium">{entry.action.replace(/_/g, " ")}</span>
                     <span className="min-w-0 truncate" style={{ color: "var(--text-tertiary)" }}>
                       {entry.entity_table}
                     </span>
-                    <span className="ml-auto shrink-0 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                    <span className="ml-auto shrink-0 text-xs" style={{ color: "var(--text-tertiary)" }}>
                       {entry.researcher_id ? researcherNames.get(entry.researcher_id) ?? "—" : "—"}
                     </span>
                   </li>

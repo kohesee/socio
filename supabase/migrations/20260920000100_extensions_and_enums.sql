@@ -1,5 +1,5 @@
 -- ============================================================================
--- VIT-IND-13 · Live Digital Ethnography
+-- Live Digital Ethnography
 -- 01 · Extensions, enums and shared helpers
 -- ============================================================================
 

@@ -41,25 +41,25 @@ export default async function SearchPage({
   return (
     <div className="mx-auto max-w-[1024px] px-4 py-6 sm:px-6">
       <header className="mb-5">
-        <h1 className="text-[22px] font-semibold tracking-tight">
+        <h1 className="text-xl font-semibold tracking-tight">
           {query ? `Results for “${query}”` : "Search the corpus"}
         </h1>
         {query ? (
-          <p className="mt-1 flex flex-wrap items-center gap-x-3 text-[13px]" style={{ color: "var(--text-secondary)" }}>
+          <p className="mt-1 flex flex-wrap items-center gap-x-3 text-md" style={{ color: "var(--text-secondary)" }}>
             <span>
               {results.length} document{results.length === 1 ? "" : "s"}
             </span>
             {[...byRegister.entries()].map(([register, count]) => (
               <span key={register} className="flex items-center gap-1.5">
                 <RegisterBadge register={register as never} />
-                <span className="tabular text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+                <span className="tabular text-sm" style={{ color: "var(--text-tertiary)" }}>
                   {count}
                 </span>
               </span>
             ))}
           </p>
         ) : (
-          <p className="mt-1 text-[13px]" style={{ color: "var(--text-secondary)" }}>
+          <p className="mt-1 text-md" style={{ color: "var(--text-secondary)" }}>
             Use the search box in the header. Results carry their source and a
             link to the original document.
           </p>
@@ -96,10 +96,10 @@ export default async function SearchPage({
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <RegisterBadge register={row.author_type} />
-                    <span className="text-[11.5px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                    <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
                       {row.source_name}
                     </span>
-                    <span className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                    <span className="text-xs" style={{ color: "var(--text-tertiary)" }}>
                       {CONTENT_TYPE_LABEL[row.content_type] ?? row.content_type} ·{" "}
                       {row.publish_date.slice(0, 10)}
                     </span>
@@ -108,7 +108,7 @@ export default async function SearchPage({
                         href={row.source_url}
                         target="_blank"
                         rel="noopener noreferrer nofollow"
-                        className="text-[11px]"
+                        className="text-xs"
                         title="Opens the original source in a new tab"
                       >
                         original ↗
@@ -116,7 +116,7 @@ export default async function SearchPage({
                     ) : null}
                   </div>
                   <p
-                    className="mt-1.5 text-[13px] leading-relaxed"
+                    className="mt-1.5 text-md leading-relaxed"
                     style={{ color: "var(--text-primary)" }}
                   >
                     {excerpt(row.content_text, query)}

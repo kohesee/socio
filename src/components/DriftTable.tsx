@@ -44,7 +44,7 @@ export function DriftTable({
       {error ? (
         <p
           role="alert"
-          className="mx-4 mt-3 rounded-md px-3 py-2 text-[12px]"
+          className="mx-4 mt-3 rounded-md px-3 py-2 text-sm"
           style={{ background: "var(--status-danger-subtle)", color: "var(--status-danger)" }}
         >
           {error}
@@ -70,9 +70,9 @@ export function DriftTable({
             return (
               <tr key={row.shift_id}>
                 <td>
-                  <span className="text-[13.5px] font-semibold">{row.term}</span>
+                  <span className="text-md font-semibold">{row.term}</span>
                   {row.region ? (
-                    <div className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                    <div className="text-xs" style={{ color: "var(--text-tertiary)" }}>
                       {row.region}
                     </div>
                   ) : null}
@@ -87,13 +87,13 @@ export function DriftTable({
                 </td>
 
                 <td className="tabular text-right">
-                  <span className="text-[13px] font-semibold">{row.shift_score.toFixed(3)}</span>
+                  <span className="text-md font-semibold">{row.shift_score.toFixed(3)}</span>
                   <div className="mt-1">
                     <ScoreBar score={row.shift_score} />
                   </div>
                 </td>
 
-                <td className="tabular text-right text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                <td className="tabular text-right text-sm" style={{ color: "var(--text-secondary)" }}>
                   {row.baseline_occurrences} → {row.current_occurrences}
                   <div className="mt-0.5">
                     <Badge
@@ -116,7 +116,7 @@ export function DriftTable({
                     <div>
                       <Badge tone="success">Validated</Badge>
                       {row.validated_by_name ? (
-                        <div className="mt-0.5 text-[10.5px]" style={{ color: "var(--text-tertiary)" }}>
+                        <div className="mt-0.5 text-2xs" style={{ color: "var(--text-tertiary)" }}>
                           {row.validated_by_name}
                         </div>
                       ) : null}
@@ -125,7 +125,7 @@ export function DriftTable({
                           type="button"
                           onClick={() => toggle(row, true)}
                           disabled={pending}
-                          className="mt-1 text-[11px] underline disabled:opacity-60"
+                          className="mt-1 text-xs underline disabled:opacity-60"
                           style={{ color: "var(--text-tertiary)" }}
                         >
                           Withdraw
@@ -142,7 +142,7 @@ export function DriftTable({
                           type="button"
                           onClick={() => toggle(row, false)}
                           disabled={pending}
-                          className="mt-1 block rounded-md border px-2 py-0.5 text-[11px] font-medium disabled:opacity-60"
+                          className="mt-1 block rounded-md border px-2 py-0.5 text-xs font-medium disabled:opacity-60"
                           style={{
                             borderColor: "var(--border-default)",
                             background: "var(--surface-base)",
@@ -207,7 +207,7 @@ function Sense({ text, muted = false }: { text: string | null; muted?: boolean }
     <div>
       {heading ? (
         <p
-          className="text-[12.5px] font-medium"
+          className="text-sm font-medium"
           style={{
             color: located
               ? muted
@@ -219,7 +219,7 @@ function Sense({ text, muted = false }: { text: string | null; muted?: boolean }
           {located ? heading : "No matching subject"}
         </p>
       ) : null}
-      <p className="mt-0.5 text-[11.5px] leading-snug" style={{ color: "var(--text-tertiary)" }}>
+      <p className="mt-0.5 text-xs leading-snug" style={{ color: "var(--text-tertiary)" }}>
         {collocates}
       </p>
     </div>

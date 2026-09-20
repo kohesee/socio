@@ -39,7 +39,7 @@ export default async function DriftPage() {
   return (
     <div className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6">
       <header className="mb-4">
-        <h1 className="text-[22px] font-semibold tracking-tight">Semantic Drift</h1>
+        <h1 className="text-xl font-semibold tracking-tight">Semantic Drift</h1>
       </header>
 
       <PageExplainer
@@ -76,8 +76,8 @@ export default async function DriftPage() {
         <Card>
           <CardBody>
             <p className="eyebrow">Detections</p>
-            <p className="tabular mt-1 text-[24px] font-semibold leading-none">{rows.length}</p>
-            <p className="mt-1.5 text-[11.5px]" style={{ color: "var(--text-tertiary)" }}>
+            <p className="tabular mt-1 text-2xl font-semibold leading-none">{rows.length}</p>
+            <p className="mt-1.5 text-xs" style={{ color: "var(--text-tertiary)" }}>
               across {dates.length} comparison windows
             </p>
           </CardBody>
@@ -86,12 +86,12 @@ export default async function DriftPage() {
           <CardBody>
             <p className="eyebrow">Validated</p>
             <p
-              className="tabular mt-1 text-[24px] font-semibold leading-none"
+              className="tabular mt-1 text-2xl font-semibold leading-none"
               style={{ color: validated > 0 ? "var(--status-success)" : "var(--text-primary)" }}
             >
               {validated}
             </p>
-            <p className="mt-1.5 text-[11.5px]" style={{ color: "var(--text-tertiary)" }}>
+            <p className="mt-1.5 text-xs" style={{ color: "var(--text-tertiary)" }}>
               read and confirmed by a researcher
             </p>
           </CardBody>
@@ -99,8 +99,8 @@ export default async function DriftPage() {
         <Card>
           <CardBody>
             <p className="eyebrow">Method</p>
-            <p className="mt-1 text-[13px] font-medium">Local neighbourhood measure</p>
-            <p className="mt-1.5 text-[11.5px] leading-relaxed" style={{ color: "var(--text-tertiary)" }}>
+            <p className="mt-1 text-md font-medium">Local neighbourhood measure</p>
+            <p className="mt-1.5 text-xs leading-relaxed" style={{ color: "var(--text-tertiary)" }}>
               Hamilton, Leskovec &amp; Jurafsky (2016). Compares a term&rsquo;s
               similarity to its neighbours across windows, which is robust to the
               frequency effects that dominate a raw vector comparison.
@@ -148,8 +148,8 @@ export default async function DriftPage() {
         <CardBody>
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <h3 className="text-[12.5px] font-semibold">What the score is</h3>
-              <p className="mt-1 text-[12px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+              <h3 className="text-sm font-semibold">What the score is</h3>
+              <p className="mt-1 text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
                 The cosine distance between two vectors of &ldquo;how similar is
                 this term to each of its neighbours&rdquo;, one computed in each
                 window. A score near 0 means the term kept the same company; near
@@ -157,8 +157,8 @@ export default async function DriftPage() {
               </p>
             </div>
             <div>
-              <h3 className="text-[12.5px] font-semibold">What it is not</h3>
-              <p className="mt-1 text-[12px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+              <h3 className="text-sm font-semibold">What it is not</h3>
+              <p className="mt-1 text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
                 Evidence that a word&rsquo;s dictionary meaning changed. A term
                 can score highly because the <em>topic</em> it appears in shifted
                 — a word tied to one news event will look like it drifted when
@@ -167,8 +167,8 @@ export default async function DriftPage() {
               </p>
             </div>
             <div>
-              <h3 className="text-[12.5px] font-semibold">Why sample size is shown</h3>
-              <p className="mt-1 text-[12px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+              <h3 className="text-sm font-semibold">Why sample size is shown</h3>
+              <p className="mt-1 text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
                 A term seen twelve times has a vector determined by twelve
                 contexts. Drawing twelve more moves it substantially for reasons
                 that have nothing to do with meaning. Fewer than 30 combined
@@ -177,8 +177,8 @@ export default async function DriftPage() {
               </p>
             </div>
             <div>
-              <h3 className="text-[12.5px] font-semibold">Why validation matters</h3>
-              <p className="mt-1 text-[12px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+              <h3 className="text-sm font-semibold">Why validation matters</h3>
+              <p className="mt-1 text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
                 Every row here is provisional until a researcher has read the
                 underlying documents and signed off. The platform detects
                 candidates; it does not assert that a meaning changed. Validation

@@ -1,6 +1,6 @@
 # Architecture
 
-How the VIT-IND-13 specification maps onto this implementation, and where it
+How the project specification maps onto this implementation, and where it
 deliberately diverges.
 
 ---

@@ -64,7 +64,7 @@ export default async function NarrativeGapPage() {
   return (
     <div className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6">
       <header className="mb-4">
-        <h1 className="text-[22px] font-semibold tracking-tight">State vs Grassroots</h1>
+        <h1 className="text-xl font-semibold tracking-tight">State vs Grassroots</h1>
       </header>
 
       <PageExplainer
@@ -125,7 +125,7 @@ export default async function NarrativeGapPage() {
               <>
                 <div className="flex items-baseline gap-2">
                   <span
-                    className="tabular text-[34px] font-semibold leading-none"
+                    className="tabular text-3xl font-semibold leading-none"
                     style={{ color: "var(--accent)" }}
                   >
                     {latestGap.metric_value.toFixed(3)}
@@ -144,14 +144,14 @@ export default async function NarrativeGapPage() {
                   />
                 </div>
                 <div
-                  className="mt-1 flex justify-between text-[10.5px]"
+                  className="mt-1 flex justify-between text-2xs"
                   style={{ color: "var(--text-tertiary)" }}
                 >
                   <span>0 · identical vocabulary</span>
                   <span>1 · nothing shared</span>
                 </div>
 
-                <p className="mt-3 text-[12px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                <p className="mt-3 text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
                   <Term definition="Jensen-Shannon divergence: a symmetric, bounded measure of how different two probability distributions are. Unlike KL divergence it is finite even when one side never uses a word the other does.">
                     Jensen-Shannon divergence
                   </Term>{" "}
@@ -231,10 +231,10 @@ export default async function NarrativeGapPage() {
                     return (
                       <tr key={term.lexicon_id}>
                         <td className="font-medium">{term.term}</td>
-                        <td className="tabular text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+                        <td className="tabular text-sm" style={{ color: "var(--text-tertiary)" }}>
                           {term.first_detected_date}
                         </td>
-                        <td className="tabular text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+                        <td className="tabular text-sm" style={{ color: "var(--text-tertiary)" }}>
                           {term.adopted_by_state_on}
                         </td>
                         <td className="tabular text-right">
@@ -289,7 +289,7 @@ export default async function NarrativeGapPage() {
                       >
                         {term.popularity_score.toFixed(1)}
                       </td>
-                      <td className="tabular text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+                      <td className="tabular text-sm" style={{ color: "var(--text-tertiary)" }}>
                         {term.first_detected_date}
                       </td>
                     </tr>
@@ -360,7 +360,7 @@ function MetricPair({
   return (
     <div>
       <p className="eyebrow">{title}</p>
-      <p className="mb-2 mt-0.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+      <p className="mb-2 mt-0.5 text-xs" style={{ color: "var(--text-tertiary)" }}>
         {explanation}
       </p>
       <div className="flex flex-col gap-2.5">
@@ -385,10 +385,10 @@ function SeriesRow({
   return (
     <div className="flex items-center gap-3">
       <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: color }} aria-hidden />
-      <span className="w-[74px] shrink-0 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+      <span className="w-[74px] shrink-0 text-sm" style={{ color: "var(--text-secondary)" }}>
         {label}
       </span>
-      <span className="tabular w-[52px] shrink-0 text-[13px] font-semibold">
+      <span className="tabular w-[52px] shrink-0 text-md font-semibold">
         {latest !== undefined ? latest.toFixed(3) : "—"}
       </span>
       {values.length > 1 ? (

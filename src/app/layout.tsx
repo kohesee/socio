@@ -1,8 +1,33 @@
 import type { Metadata } from "next";
+import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import { Header } from "@/components/shell/Header";
 import { MobileNav, Sidebar } from "@/components/shell/Sidebar";
 import { getCurrentUser, isSimulationMode } from "@/lib/auth";
+
+/**
+ * Typefaces.
+ *
+ * Inter for the interface and JetBrains Mono for figures and identifiers.
+ * Both are self-hosted by next/font at build time — no runtime request to a
+ * third party, which matters here for two reasons beyond speed: a research
+ * platform should not leak its readers to a font CDN, and a viva demonstration
+ * should not depend on the venue's network.
+ *
+ * `display: "swap"` with next/font's generated fallback metrics means text is
+ * readable immediately and does not reflow when the webfont arrives.
+ */
+const inter = Inter({
+  subsets: ["latin"],
+  variable: "--font-inter",
+  display: "swap",
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  variable: "--font-jetbrains",
+  display: "swap",
+});
 
 export const metadata: Metadata = {
   title: {
@@ -10,7 +35,7 @@ export const metadata: Metadata = {
     template: "%s · Live Digital Ethnography",
   },
   description:
-    "VIT-IND-13 — tracking state rhetoric against grassroots lexicons using streaming ingestion, dynamic topic modelling and diachronic semantic shift detection.",
+    "Tracking state rhetoric against grassroots lexicons using streaming ingestion, dynamic topic modelling and diachronic semantic shift detection.",
 };
 
 export default async function RootLayout({
@@ -24,14 +49,14 @@ export default async function RootLayout({
   // reading the pathname here would force the whole shell to the client.
   if (!user) {
     return (
-      <html lang="en" suppressHydrationWarning>
+      <html lang="en" suppressHydrationWarning className={`${inter.variable} ${jetbrainsMono.variable}`}>
         <body>{children}</body>
       </html>
     );
   }
 
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" suppressHydrationWarning className={`${inter.variable} ${jetbrainsMono.variable}`}>
       <body>
         <div className="flex h-screen flex-col">
           <Header
@@ -67,20 +92,20 @@ function NotRegistered({ email }: { email: string | null }) {
     <div className="mx-auto max-w-lg px-6 py-16">
       <div className="card">
         <div className="card-body">
-          <h1 className="text-[16px] font-semibold" style={{ color: "var(--text-primary)" }}>
+          <h1 className="text-lg font-semibold" style={{ color: "var(--text-primary)" }}>
             Account not registered
           </h1>
-          <p className="mt-2 text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+          <p className="mt-2 text-md leading-relaxed" style={{ color: "var(--text-secondary)" }}>
             {email ? <strong>{email}</strong> : "This account"} is signed in but has no
             researcher record, so the access policies return nothing for it. This
             is not a data problem — the platform has a corpus, you simply cannot
             see it yet.
           </p>
-          <p className="mt-3 text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+          <p className="mt-3 text-md leading-relaxed" style={{ color: "var(--text-secondary)" }}>
             An administrator can register the account with:
           </p>
           <pre
-            className="mt-2 overflow-x-auto rounded-md px-3 py-2 text-[12px]"
+            className="mt-2 overflow-x-auto rounded-md px-3 py-2 text-sm"
             style={{ background: "var(--surface-sunken)", color: "var(--text-secondary)" }}
           >
             npm run setup:user -- --email {email ?? "you@example.com"} --name &quot;Your Name&quot;

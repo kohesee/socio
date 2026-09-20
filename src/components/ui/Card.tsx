@@ -43,7 +43,7 @@ export function CardHeader({
       <div className="min-w-0">
         <h2 className="card-title">{title}</h2>
         {hint ? (
-          <p className="mt-0.5 text-[11.5px] leading-snug" style={{ color: "var(--text-tertiary)" }}>
+          <p className="mt-0.5 text-xs leading-snug" style={{ color: "var(--text-tertiary)" }}>
             {hint}
           </p>
         ) : null}

@@ -2,7 +2,7 @@
   "name": "live-digital-ethnography",
   "version": "0.1.0",
   "private": true,
-  "description": "VIT-IND-13 — Live Digital Ethnography: AI-based tracking of state rhetoric vs grassroots lexicons",
+  "description": "Live Digital Ethnography — AI-assisted tracking of state rhetoric against grassroots lexicons",
   "scripts": {
     "dev": "next dev",
     "build": "next build",

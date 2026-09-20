@@ -70,11 +70,20 @@ export default async function DashboardPage() {
 
   return (
     <div className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6">
-      <header className="mb-4">
-        <h1 className="text-[22px] font-semibold tracking-tight">Live Digital Ethnography</h1>
+      <header className="mb-5">
+        {/* Titled "Dashboard", not "Live Digital Ethnography".
+            The header two inches above already carries the product name, and
+            repeating it here spent the largest type on the page restating
+            something the reader has just read. A page title should say which
+            page this is. */}
+        <h1 className="text-xl font-semibold tracking-tight">Dashboard</h1>
+        <p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>
+          Every measurement the platform currently supports, with the evidence
+          behind each one a click away.
+        </p>
         {simulated ? (
           <p
-            className="mt-3 rounded-md px-3 py-2 text-[12px] leading-relaxed"
+            className="mt-3 rounded-md px-3 py-2 text-sm leading-relaxed"
             style={{ background: "var(--status-warning-subtle)", color: "var(--status-warning)" }}
           >
             <strong>Simulated corpus.</strong> No Bright Data API key is configured, so
@@ -170,7 +179,7 @@ export default async function DashboardPage() {
             title="Topic evolution"
             hint="Document volume per topic, by weekly window"
             action={
-              <Link href="/topics" className="text-[12px] font-medium">
+              <Link href="/topics" className="text-sm font-medium">
                 Detail →
               </Link>
             }
@@ -194,7 +203,7 @@ export default async function DashboardPage() {
             title="Narrative gap"
             hint="Divergence between official and public vocabulary"
             action={
-              <Link href="/narrative-gap" className="text-[12px] font-medium">
+              <Link href="/narrative-gap" className="text-sm font-medium">
                 Detail →
               </Link>
             }
@@ -204,19 +213,19 @@ export default async function DashboardPage() {
               <>
                 <div className="flex items-baseline gap-2">
                   <span
-                    className="tabular text-[30px] font-semibold leading-none"
+                    className="tabular text-3xl font-semibold leading-none"
                     style={{ color: "var(--accent)" }}
                   >
                     {latestGap.metric_value.toFixed(3)}
                   </span>
-                  <span className="text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+                  <span className="text-sm" style={{ color: "var(--text-tertiary)" }}>
                     JS divergence
                   </span>
                 </div>
                 <p className="mt-1.5">
                   <SampleSize n={latestGap.sample_size} />
                 </p>
-                <p className="mt-3 text-[12px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                <p className="mt-3 text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
                   Jensen-Shannon divergence between the two registers&rsquo; term
                   distributions, in bits. 0 means they use vocabulary
                   identically; 1 means they share none.
@@ -267,7 +276,7 @@ export default async function DashboardPage() {
             title="Pipeline activity"
             hint="Most recent stage executions"
             action={
-              <Link href="/streams" className="text-[12px] font-medium">
+              <Link href="/streams" className="text-sm font-medium">
                 Detail →
               </Link>
             }
@@ -287,7 +296,7 @@ export default async function DashboardPage() {
             title="Semantic shift detection"
             hint="Terms whose surrounding vocabulary changed between windows"
             action={
-              <Link href="/drift" className="text-[12px] font-medium">
+              <Link href="/drift" className="text-sm font-medium">
                 Detail →
               </Link>
             }
@@ -323,10 +332,10 @@ export default async function DashboardPage() {
                           ) : null}
                         </div>
                       </td>
-                      <td className="text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+                      <td className="text-sm" style={{ color: "var(--text-tertiary)" }}>
                         {stripPrefix(row.original_context)}
                       </td>
-                      <td className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                      <td className="text-sm" style={{ color: "var(--text-secondary)" }}>
                         {stripPrefix(row.new_context)}
                       </td>
                       <td className="tabular text-right font-semibold">
@@ -373,10 +382,10 @@ export default async function DashboardPage() {
                     return (
                       <tr key={term.lexicon_id}>
                         <td className="font-medium">{term.term}</td>
-                        <td className="tabular text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+                        <td className="tabular text-sm" style={{ color: "var(--text-tertiary)" }}>
                           {term.first_detected_date}
                         </td>
-                        <td className="tabular text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+                        <td className="tabular text-sm" style={{ color: "var(--text-tertiary)" }}>
                           {term.adopted_by_state_on}
                         </td>
                         <td className="tabular text-right">
@@ -409,7 +418,7 @@ export default async function DashboardPage() {
                     style={{ borderColor: "var(--border-subtle)" }}
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <p className="text-[13px] font-medium">{alert.title}</p>
+                      <p className="text-md font-medium">{alert.title}</p>
                       <Badge
                         tone={
                           alert.severity === "critical" || alert.severity === "high"
@@ -422,7 +431,7 @@ export default async function DashboardPage() {
                         {alert.severity}
                       </Badge>
                     </div>
-                    <p className="mt-1 text-[12px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                    <p className="mt-1 text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
                       {alert.description}
                     </p>
                   </li>
@@ -489,15 +498,15 @@ function ControlItem({ title, detail }: { title: string; detail: string }) {
   return (
     <li className="flex gap-2.5">
       <span
-        className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold"
+        className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-2xs font-bold"
         style={{ background: "var(--status-success-subtle)", color: "var(--status-success)" }}
         aria-hidden
       >
         ✓
       </span>
       <div>
-        <p className="text-[12.5px] font-semibold">{title}</p>
-        <p className="mt-0.5 text-[11.5px] leading-relaxed" style={{ color: "var(--text-tertiary)" }}>
+        <p className="text-sm font-semibold">{title}</p>
+        <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--text-tertiary)" }}>
           {detail}
         </p>
       </div>

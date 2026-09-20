@@ -441,12 +441,31 @@ export function KnowledgeGraph({
                   transform={`translate(${position.x},${position.y})`}
                   style={{ cursor: "pointer", opacity: dimmed ? 0.12 : 1 }}
                 >
+                  {/* A concept both registers use is drawn as both of them:
+                      an institutional fill inside a vernacular ring.
+
+                      The alternative was a third hue for "shared", which is
+                      what this had, and it does not survive dichromacy — a
+                      dichromat has one chromatic axis plus lightness, so a
+                      third chart colour that reads as distinct to us collapses
+                      into one of the other two for them. A ring is a shape, and
+                      shape does not care about cone response. It also happens
+                      to be the truer picture: "shared" is not its own category,
+                      it is the overlap of the two. */}
                   <circle
                     r={radius}
-                    fill={REGISTER_COLOR[register]}
+                    fill={register === "shared" ? REGISTER_COLOR.state : REGISTER_COLOR[register]}
                     fillOpacity={0.85}
-                    stroke={isSelected ? "var(--text-primary)" : "var(--surface-raised)"}
-                    strokeWidth={(isSelected ? 2.5 : 1.5) / viewport.scale}
+                    stroke={
+                      isSelected
+                        ? "var(--text-primary)"
+                        : register === "shared"
+                          ? REGISTER_COLOR.grassroots
+                          : "var(--surface-raised)"
+                    }
+                    strokeWidth={
+                      (isSelected ? 2.5 : register === "shared" ? 2.75 : 1.5) / viewport.scale
+                    }
                   />
                   {/* Labels stay a constant on-screen size as you zoom, so
                       zooming in reveals more of them rather than magnifying
@@ -488,12 +507,19 @@ export function KnowledgeGraph({
         </div>
       ) : null}
 
-      <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5">
+      <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-2 px-0.5">
         {(["state", "grassroots", "shared"] as const).map((key) => (
           <li key={key} className="flex items-center gap-1.5">
             <span
               className="h-2.5 w-2.5 shrink-0 rounded-full"
-              style={{ background: REGISTER_COLOR[key] }}
+              style={
+                key === "shared"
+                  ? {
+                      background: REGISTER_COLOR.state,
+                      boxShadow: `0 0 0 2px ${REGISTER_COLOR.grassroots}`,
+                    }
+                  : { background: REGISTER_COLOR[key] }
+              }
               aria-hidden
             />
             <span className="text-xs" style={{ color: "var(--text-secondary)" }}>

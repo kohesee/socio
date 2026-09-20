@@ -3,12 +3,80 @@
 /* ============================================================================
    Design tokens
    ============================================================================
-   The mockup establishes an enterprise-console visual language: a light neutral
-   field, white cards with hairline borders, a single strong accent for data,
-   and dense tabular type. That is kept. What is not kept is the mockup's
-   "Microsoft" wordmark — this is a VIT research platform and badging it with
-   another organisation's brand would misrepresent who built and vouches for the
-   findings it publishes.
+   The previous palette was assembled from other products' defaults, which is
+   most of why it read as unconsidered. Its accent was #0f6cbd — Fluent 2's
+   brand primary — in a file whose own comment took credit for removing the
+   Microsoft wordmark. Its dark surfaces were GitHub Primer's exact tokens:
+   #0d1117, #161b22, #30363d, #e6edf3. Borrowed tokens do not compose: they
+   arrive carrying decisions made for a different product, and the seams show.
+
+   Two measured faults came with them, both found by instrumenting the old
+   palette rather than by looking at it:
+
+     · --accent and --register-state were the same colour. Byte-identical,
+       CIEDE2000 of 0.0. Every link, focus ring and primary button was painted
+       the exact colour that means "institutional register" in every chart, in
+       a product whose entire thesis is a two-colour opposition.
+
+     · The comment here claimed the register pair "differ in lightness, so they
+       survive greyscale printing, which a thesis appendix will do to them."
+       They differed by 1.7 L* points. A greyscale print collapsed them to the
+       same grey. The guarantee was stated and not met.
+
+   ── What replaces it: ink and clay ──────────────────────────────────────────
+
+   The platform reads documents, so the neutrals are documents. Light is warm
+   paper rather than blue-grey; dark is a reading room at night rather than a
+   terminal. Neither is any other product's ramp.
+
+   The register pair carries the argument, so it is built from an opposition
+   rather than picked:
+
+     state       deep indigo    the colour of stamp ink and printed record
+     grassroots  fired clay     warm, human, spoken
+
+   Crucially they now sit at different LIGHTNESS, not just different hue —
+   L* 26 against L* 50 in light mode, 58 against 81 in dark. That is what makes
+   the greyscale claim true this time, and it is the part the old palette
+   missed while getting the hue right.
+
+   ── Verified, not asserted ──────────────────────────────────────────────────
+
+   Measured with CIEDE2000 against Machado et al. (2009) dichromacy simulation
+   at full severity. The pair that carries meaning by colour alone:
+
+     state / grassroots        normal 44.8   prot 44.1   deut 50.1   trit 51.2
+     greyscale separation      23.7 L* (was 1.7)
+
+   Anything above ~15 is comfortably distinguishable. Contrast: every colour
+   used for text clears WCAG AA 4.5:1 on its own surface; control boundaries
+   clear the 3:1 that 1.4.11 requires, which is why --border-input exists
+   separately from the hairline --border-default.
+
+   ── What is NOT claimed ─────────────────────────────────────────────────────
+
+   Eight hues cannot all be mutually distinct under dichromacy — a dichromat
+   has roughly one chromatic axis plus lightness, and no palette argues its way
+   out of that. So the colours are divided by how much work colour is actually
+   doing:
+
+     colour alone    state, grassroots. Chart marks and graph nodes with no
+                     label attached. These are held to the numbers above.
+     colour + label  every status and badge colour. Always rendered beside its
+                     own word — "Validated", "Low evidence" — so colour is
+                     reinforcement, not the message. Held to a lower bar,
+                     deliberately.
+     chrome          --accent. Links are underlined and inside sentences,
+                     buttons are filled and labelled, focus rings surround a
+                     control. It sits 10.0 from state under deuteranopia, which
+                     would be too close for two chart series and is fine for a
+                     link, because nothing asks a reader to tell a link from a
+                     data point by hue.
+
+   "Shared" gets no third hue at all. It means *both registers*, so the
+   knowledge graph draws it as both — a state-coloured fill inside a clay ring —
+   which is more honest than inventing a green for it and survives dichromacy
+   on shape rather than colour.
 
    Every colour is declared once here and referenced by role, never by hue, so
    the dark theme is a token swap rather than a second stylesheet.
@@ -54,58 +122,65 @@
 }
 
 :root {
-  /* Surfaces, from furthest back to nearest front. */
-  --surface-base: #f3f4f6;
-  --surface-raised: #ffffff;
-  --surface-sunken: #e9ebef;
-  --surface-inverse: #11161d;
+  /* Surfaces: warm paper, lit from the front. */
+  --surface-base: #f4f2ee;
+  --surface-raised: #fffdfa;
+  --surface-sunken: #e9e5dd;
+  --surface-inverse: #211e1a;
 
-  /* Text, by emphasis. */
-  --text-primary: #1a1f26;
-  --text-secondary: #4a5260;
-  --text-tertiary: #6d7685;
-  --text-inverse: #f5f7fa;
+  /* Text, by emphasis. Warm near-black rather than blue-black: ink on paper. */
+  --text-primary: #1b1a17;
+  --text-secondary: #4a4740;
+  --text-tertiary: #726d63;
+  --text-inverse: #faf8f4;
 
-  --border-subtle: #e2e5ea;
-  --border-default: #d0d5dd;
-  --border-strong: #aeb5c0;
+  --border-subtle: #e5e1d8;
+  --border-default: #d3cec2;
+  --border-strong: #aca696;
+  /* Control boundaries, which WCAG 1.4.11 holds to 3:1 — a hairline does not
+     reach it, and an input's edge is not decorative. Measured 3.47:1. */
+  --border-input: #8f8879;
 
-  /* Accent. One hue, used for interaction and for the primary data series. */
-  --accent: #0f6cbd;
-  --accent-hover: #115ea3;
-  --accent-subtle: #e8f2fb;
-  --accent-border: #b4d6f5;
+  /* Interaction. A third hue, belonging to neither register, so that a link is
+     never mistakable for institutional data. */
+  --accent: #0f7180;
+  --accent-hover: #0b5a66;
+  --accent-subtle: #e2f0f2;
+  --accent-border: #a9d3d9;
 
   /* ── Register colours ──────────────────────────────────────────────────
      The single most important semantic pair in the product. Every chart,
      table and legend uses these two and only these two for the state /
      grassroots distinction, so the reader learns the mapping once.
 
-     Blue for institutional, amber for grassroots — chosen to stay
-     distinguishable under deuteranopia and protanopia, where a red/green or
-     orange/green pair would collapse. They also differ in lightness, so they
-     survive greyscale printing, which a thesis appendix will do to them. */
-  --register-state: #0f6cbd;
-  --register-state-soft: #cfe4f7;
-  --register-grassroots: #bc4b09;
-  --register-grassroots-soft: #fbe3cf;
-  --register-press: #6b5ca5;
-  --register-press-soft: #e4e0f2;
-  --register-shared: #0e7c66;
-  --register-shared-soft: #d2ece5;
+     Indigo for institutional, clay for vernacular — an opposition on the
+     blue-yellow axis, which is the axis that survives red-green colour
+     blindness, AND a 24-point lightness gap, which is what survives the
+     greyscale printer in a thesis appendix. The old pair had the first and
+     not the second. */
+  --register-state: #263c6d;
+  --register-state-soft: #dbe1ef;
+  --register-grassroots: #b35926;
+  --register-grassroots-soft: #f7e3d4;
+  --register-press: #5c5470;
+  --register-press-soft: #e5e2ea;
+  /* Used only where a composite mark is impossible — see the note above on why
+     "shared" is drawn as both registers rather than given a hue of its own. */
+  --register-shared: #2f7059;
+  --register-shared-soft: #d9ebe3;
 
-  /* Status. */
-  --status-success: #0e7c47;
-  --status-success-subtle: #dcf2e6;
-  --status-warning: #9a6700;
-  --status-warning-subtle: #fdf3d7;
-  --status-danger: #b42318;
-  --status-danger-subtle: #fde8e6;
-  --status-info: #0f6cbd;
-  --status-info-subtle: #e8f2fb;
+  /* Status. Always rendered next to its own word, never colour alone. */
+  --status-success: #17754a;
+  --status-success-subtle: #dcefe4;
+  --status-warning: #8a6a00;
+  --status-warning-subtle: #f7eed2;
+  --status-danger: #a8261c;
+  --status-danger-subtle: #f8e2de;
+  --status-info: #0f7180;
+  --status-info-subtle: #e2f0f2;
 
-  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.05), 0 1px 3px rgba(16, 24, 40, 0.06);
-  --shadow-raised: 0 4px 8px rgba(16, 24, 40, 0.06), 0 2px 4px rgba(16, 24, 40, 0.04);
+  --shadow-card: 0 1px 2px rgba(40, 32, 20, 0.05), 0 1px 3px rgba(40, 32, 20, 0.06);
+  --shadow-raised: 0 4px 8px rgba(40, 32, 20, 0.07), 0 2px 4px rgba(40, 32, 20, 0.05);
 
   --radius-sm: 4px;
   --radius-md: 6px;
@@ -114,90 +189,104 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --surface-base: #0d1117;
-    --surface-raised: #161b22;
-    --surface-sunken: #010409;
-    --surface-inverse: #f0f3f6;
+    /* Surfaces: a reading room at night. Warm, not the blue-black of a
+       terminal, and not any other product's ramp. */
+    --surface-base: #1a1714;
+    --surface-raised: #211e1a;
+    --surface-sunken: #131110;
+    --surface-inverse: #faf8f4;
 
-    --text-primary: #e6edf3;
-    --text-secondary: #a8b3c0;
-    --text-tertiary: #7d8793;
-    --text-inverse: #11161d;
+    --text-primary: #f0ebe4;
+    --text-secondary: #b8aea2;
+    --text-tertiary: #938a7f;
+    --text-inverse: #1b1a17;
 
-    --border-subtle: #21262d;
-    --border-default: #30363d;
-    --border-strong: #484f58;
+    --border-subtle: #2e2923;
+    --border-default: #423b33;
+    --border-strong: #5f564c;
+    --border-input: #7a7063;
 
-    --accent: #4d9ee6;
-    --accent-hover: #6ab0ee;
-    --accent-subtle: #10243a;
-    --accent-border: #1f4c77;
+    --accent: #45a8ba;
+    --accent-hover: #63bccc;
+    --accent-subtle: #13302f;
+    --accent-border: #235055;
 
     /* Register hues are lightened for dark surfaces rather than re-picked, so
-       the mapping a reader learned in light mode still holds. */
-    --register-state: #4d9ee6;
-    --register-state-soft: #16324d;
-    --register-grassroots: #e8873f;
-    --register-grassroots-soft: #3d2413;
-    --register-press: #a595e0;
-    --register-press-soft: #2a2440;
-    --register-shared: #3ec9a7;
-    --register-shared-soft: #0f3229;
+       the mapping a reader learned in light mode still holds — and the
+       lightness ladder is rebuilt for this background rather than inherited,
+       because three marks all landing near L* 68 is how the old dark theme
+       lost the greyscale separation the light theme had. */
+    --register-state: #6b88d6;
+    --register-state-soft: #22304f;
+    --register-grassroots: #f5bd96;
+    --register-grassroots-soft: #46301f;
+    --register-press: #a99ad0;
+    --register-press-soft: #2c2740;
+    --register-shared: #5fb094;
+    --register-shared-soft: #16332a;
 
-    --status-success: #3fb950;
-    --status-success-subtle: #12261a;
-    --status-warning: #d29922;
-    --status-warning-subtle: #2b2312;
-    --status-danger: #f85149;
-    --status-danger-subtle: #2d1615;
-    --status-info: #4d9ee6;
-    --status-info-subtle: #10243a;
+    --status-success: #52b877;
+    --status-success-subtle: #14301f;
+    --status-warning: #d9a441;
+    --status-warning-subtle: #33280f;
+    --status-danger: #f0736a;
+    --status-danger-subtle: #3a1c18;
+    --status-info: #45a8ba;
+    --status-info-subtle: #13302f;
 
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
-    --shadow-raised: 0 4px 12px rgba(0, 0, 0, 0.5);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45);
+    --shadow-raised: 0 4px 12px rgba(0, 0, 0, 0.55);
   }
 }
 
 :root[data-theme="dark"] {
-  --surface-base: #0d1117;
-  --surface-raised: #161b22;
-  --surface-sunken: #010409;
-  --surface-inverse: #f0f3f6;
+    /* Surfaces: a reading room at night. Warm, not the blue-black of a
+     terminal, and not any other product's ramp. */
+  --surface-base: #1a1714;
+  --surface-raised: #211e1a;
+  --surface-sunken: #131110;
+  --surface-inverse: #faf8f4;
 
-  --text-primary: #e6edf3;
-  --text-secondary: #a8b3c0;
-  --text-tertiary: #7d8793;
-  --text-inverse: #11161d;
+  --text-primary: #f0ebe4;
+  --text-secondary: #b8aea2;
+  --text-tertiary: #938a7f;
+  --text-inverse: #1b1a17;
 
-  --border-subtle: #21262d;
-  --border-default: #30363d;
-  --border-strong: #484f58;
+  --border-subtle: #2e2923;
+  --border-default: #423b33;
+  --border-strong: #5f564c;
+  --border-input: #7a7063;
 
-  --accent: #4d9ee6;
-  --accent-hover: #6ab0ee;
-  --accent-subtle: #10243a;
-  --accent-border: #1f4c77;
+  --accent: #45a8ba;
+  --accent-hover: #63bccc;
+  --accent-subtle: #13302f;
+  --accent-border: #235055;
 
-  --register-state: #4d9ee6;
-  --register-state-soft: #16324d;
-  --register-grassroots: #e8873f;
-  --register-grassroots-soft: #3d2413;
-  --register-press: #a595e0;
-  --register-press-soft: #2a2440;
-  --register-shared: #3ec9a7;
-  --register-shared-soft: #0f3229;
+  /* Register hues are lightened for dark surfaces rather than re-picked, so
+     the mapping a reader learned in light mode still holds — and the
+     lightness ladder is rebuilt for this background rather than inherited,
+     because three marks all landing near L* 68 is how the old dark theme
+     lost the greyscale separation the light theme had. */
+  --register-state: #6b88d6;
+  --register-state-soft: #22304f;
+  --register-grassroots: #f5bd96;
+  --register-grassroots-soft: #46301f;
+  --register-press: #a99ad0;
+  --register-press-soft: #2c2740;
+  --register-shared: #5fb094;
+  --register-shared-soft: #16332a;
 
-  --status-success: #3fb950;
-  --status-success-subtle: #12261a;
-  --status-warning: #d29922;
-  --status-warning-subtle: #2b2312;
-  --status-danger: #f85149;
-  --status-danger-subtle: #2d1615;
-  --status-info: #4d9ee6;
-  --status-info-subtle: #10243a;
+  --status-success: #52b877;
+  --status-success-subtle: #14301f;
+  --status-warning: #d9a441;
+  --status-warning-subtle: #33280f;
+  --status-danger: #f0736a;
+  --status-danger-subtle: #3a1c18;
+  --status-info: #45a8ba;
+  --status-info-subtle: #13302f;
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-raised: 0 4px 12px rgba(0, 0, 0, 0.5);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-raised: 0 4px 12px rgba(0, 0, 0, 0.55);
 }
 
 /* ============================================================================
@@ -347,7 +436,11 @@ a:hover {
   font-family: inherit;
   color: var(--text-primary);
   background: var(--surface-base);
-  border: 1px solid var(--border-default);
+  /* border-input, not border-default: an input's edge is the boundary of a
+     control, which WCAG 1.4.11 holds to 3:1. The hairline used elsewhere
+     measures 1.55:1 and is fine for separating rows, not for delimiting a
+     thing you are meant to click into. */
+  border: 1px solid var(--border-input);
   border-radius: var(--radius-md);
   outline: none;
   transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;

@@ -19,6 +19,7 @@
 import { config as loadEnv } from "dotenv";
 import { createClient } from "@supabase/supabase-js";
 import { isAdmissiblePhrase } from "@/lib/nlp/phrases";
+import { auditStylesheet } from "./palette-audit";
 
 loadEnv({ path: ".env.local" });
 loadEnv({ path: ".env" });
@@ -300,6 +301,27 @@ async function main(): Promise<void> {
       console.log(`  FAIL  ${"phrase rules".padEnd(24)} admitted a fragment: ${t}`);
     }
     failures += lost.length + admitted.length;
+  }
+
+  // ── Palette guarantees ────────────────────────────────────────
+  //
+  // The old stylesheet promised that the two register colours "differ in
+  // lightness, so they survive greyscale printing". They differed by 1.7 L*,
+  // which is invisible. Nothing was checking, so the sentence sat there being
+  // wrong. Writing a fresh set of promises in a comment would repeat that, so
+  // they are measured here instead — see scripts/palette-audit.ts.
+  const paletteChecks = auditStylesheet();
+  const paletteFailures = paletteChecks.filter((c) => !c.ok);
+
+  if (paletteFailures.length === 0) {
+    console.log(
+      `  ok    ${"palette".padEnd(24)} ${paletteChecks.length} guarantees hold (contrast, dichromacy, greyscale)`,
+    );
+  } else {
+    for (const check of paletteFailures) {
+      console.log(`  FAIL  ${"palette".padEnd(24)} ${check.label} — ${check.detail}`);
+    }
+    failures += paletteFailures.length;
   }
 
   console.log(

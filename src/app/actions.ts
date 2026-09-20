@@ -41,6 +41,7 @@ export async function validateShift(shiftId: string): Promise<ActionResult> {
     .update({
       validated_by: user.researcher.researcher_id,
       validated_at: new Date().toISOString(),
+      review_outcome: "confirmed" as const,
     })
     .eq("shift_id", shiftId);
 
@@ -52,10 +53,59 @@ export async function validateShift(shiftId: string): Promise<ActionResult> {
   revalidatePath("/drift");
   revalidatePath("/");
 
-  return { ok: true, message: "Validation recorded." };
+  return { ok: true, message: "Confirmed." };
 }
 
-/** Withdraw a validation — a researcher may reconsider. */
+/**
+ * Record that a flagged shift does not hold up.
+ *
+ * This is the half that was missing, and its absence was not cosmetic. The
+ * platform could record that a researcher agreed with the detector and had
+ * nowhere to put a disagreement — withdrawing a validation returned the row to
+ * "nobody has looked", which is a different statement.
+ *
+ * Trend detection accuracy, the first KPI the specification asks for, is
+ * meaningless without this: if every reviewed row is a confirmation by
+ * construction then accuracy is 100% no matter how the detector performs. A
+ * measurement that cannot come out badly is not measuring anything.
+ */
+export async function rejectShift(shiftId: string): Promise<ActionResult> {
+  const user = await getCurrentUser();
+  if (!user?.researcher) {
+    return { ok: false, message: "You must be a registered researcher to review a finding." };
+  }
+
+  const supabase = await createClient();
+
+  const { error } = await supabase
+    .from("semantic_shift_analysis")
+    .update({
+      validated_by: user.researcher.researcher_id,
+      validated_at: new Date().toISOString(),
+      review_outcome: "rejected" as const,
+    })
+    .eq("shift_id", shiftId);
+
+  if (error) {
+    return { ok: false, message: `Could not record the rejection: ${error.message}` };
+  }
+
+  await recordAudit("reject_shift", "semantic_shift_analysis", shiftId);
+  revalidatePath("/drift");
+  revalidatePath("/");
+
+  return { ok: true, message: "Recorded as not holding up." };
+}
+
+/**
+ * Withdraw a review — a researcher may reconsider.
+ *
+ * Clears review_outcome alongside the attestation. The consistency constraint
+ * added with the KPI work requires the three columns to agree, so leaving the
+ * outcome behind would fail the update rather than corrupt the row — but it
+ * would also mean a withdrawn row still counted toward detection accuracy,
+ * which is the more subtle error the constraint exists to prevent.
+ */
 export async function revokeShiftValidation(shiftId: string): Promise<ActionResult> {
   const user = await getCurrentUser();
   if (!user?.researcher) {
@@ -66,7 +116,7 @@ export async function revokeShiftValidation(shiftId: string): Promise<ActionResu
 
   const { error } = await supabase
     .from("semantic_shift_analysis")
-    .update({ validated_by: null, validated_at: null })
+    .update({ validated_by: null, validated_at: null, review_outcome: null })
     .eq("shift_id", shiftId)
     // Only the researcher who signed off may withdraw it. Reviewing someone
     // else's attestation away is a different act and needs a different control.
@@ -79,7 +129,7 @@ export async function revokeShiftValidation(shiftId: string): Promise<ActionResu
   await recordAudit("revoke_shift_validation", "semantic_shift_analysis", shiftId);
   revalidatePath("/drift");
 
-  return { ok: true, message: "Validation withdrawn." };
+  return { ok: true, message: "Review withdrawn." };
 }
 
 export async function acknowledgeAlert(alertId: string): Promise<ActionResult> {

@@ -21,6 +21,7 @@
     "setup:user": "tsx scripts/setup-user.ts",
     "diagnose": "tsx scripts/diagnose-drift.ts",
     "smoke": "tsx scripts/smoke-test.ts",
+    "test": "tsx --tsconfig tsconfig.json scripts/test-dtm.ts",
     "test:kafka": "tsx scripts/test-kafka.ts",
     "kafka:up": "docker compose -f docker-compose.kafka.yml up -d",
     "kafka:down": "docker compose -f docker-compose.kafka.yml down"

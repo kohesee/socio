@@ -51,7 +51,23 @@ export interface TopicModel {
   documentCount: number;
   /** Frobenius reconstruction error at the final iteration. */
   error: number;
+  /**
+   * The quantity the updates actually minimise: reconstruction error plus the
+   * temporal penalty. Equal to `error` when the fit is static, and the value
+   * convergence is tested against, because testing convergence on only half of
+   * a two-term objective can stop while the other half is still falling.
+   */
+  objective: number;
   iterations: number;
+  /**
+   * Which topic rows continue a topic from the previous window.
+   *
+   * With a temporal prior, row i of `h` IS the successor of row i of the prior:
+   * identity is a property of the model rather than something reconstructed
+   * afterwards by comparing outputs. A false entry marks a row that was
+   * initialised fresh and is therefore a candidate new topic.
+   */
+  continued: boolean[];
 }
 
 export interface NmfOptions {
@@ -63,6 +79,34 @@ export interface NmfOptions {
   tolerance?: number;
   /** PRNG seed for initialisation. Default 42. */
   seed?: number;
+
+  /**
+   * The previous window's topic-term matrix. Supplying it makes the fit
+   * dynamic — this becomes one time slice of a dynamic topic model rather than
+   * an independent snapshot that happens to be near it in time.
+   */
+  previousH?: Float64Array;
+  /** Vocabulary `previousH` is indexed by. Required alongside it. */
+  previousTerms?: string[];
+  /**
+   * Lambda: how strongly a topic is held to its own past.
+   *
+   * The counterpart of 1/sigma^2 in Blei & Lafferty's state-space DTM. 0
+   * recovers an independent Lee & Seung fit exactly; large values pin topics
+   * nearly still. This being a parameter is the answer to the objection that a
+   * smooth-evolution prior cannot represent abrupt vocabulary shifts — the
+   * prior's strength is chosen, not assumed.
+   */
+  evolutionRate?: number;
+  /**
+   * Rows that must not be anchored to the previous window.
+   *
+   * Topic birth needs this. If every row is tied to a predecessor then the
+   * model can only ever deform the topics it started with, and a genuinely new
+   * subject has nowhere to form. Freeing the rows left behind by retired topics
+   * is what lets the topic set turn over.
+   */
+  freeRows?: boolean[];
 }
 
 /** Guards against division by zero in the multiplicative updates. */
@@ -86,13 +130,26 @@ export function factorize(
   terms: string[],
   options: NmfOptions = {},
 ): TopicModel {
-  const { k = 12, maxIterations = 200, tolerance = 1e-4, seed = 42 } = options;
+  const {
+    k = 12,
+    maxIterations = 200,
+    tolerance = 1e-4,
+    seed = 42,
+    previousH,
+    previousTerms,
+    evolutionRate = 0,
+    freeRows,
+  } = options;
 
   const nDocs = rows.length;
   const nTerms = terms.length;
 
   if (nDocs === 0 || nTerms === 0) {
-    return { k, terms, h: new Float64Array(0), w: new Float64Array(0), documentCount: 0, error: 0, iterations: 0 };
+    return {
+      k, terms, h: new Float64Array(0), w: new Float64Array(0),
+      documentCount: 0, error: 0, objective: 0, iterations: 0,
+      continued: new Array(k).fill(false),
+    };
   }
 
   // A corpus smaller than the requested topic count cannot support it.
@@ -118,8 +175,70 @@ export function factorize(
   const h = new Float64Array(rank * nTerms);
   for (let i = 0; i < h.length; i++) h[i] = (rand() + 0.1) * scale;
 
-  let previousError = Number.POSITIVE_INFINITY;
-  let error = previousError;
+  // ---- Temporal prior -------------------------------------------------------
+  //
+  // This is what makes the factorisation dynamic. The previous window's topics
+  // are projected onto this window's vocabulary and become both the starting
+  // point and a pull in the objective:
+  //
+  //     min ‖V − W·H‖²_F + λ‖H − H_prev‖²_F
+  //
+  // Two consequences, and the second is the one that matters. The obvious one
+  // is that topics evolve smoothly rather than being refitted from scratch.
+  // The deeper one is that topic identity stops being a guess: row i of H
+  // continues row i of H_prev by construction, so nothing downstream has to
+  // reconstruct which new topic corresponds to which old one by comparing
+  // outputs after the fact.
+  //
+  // Vocabulary differs between windows, so the projection is explicit: a term
+  // both windows share keeps its weight, a term new to this window starts at
+  // zero because there is no prior evidence about it, and a term that has
+  // dropped out is discarded with the column it lived in.
+  const prior = new Float64Array(rank * nTerms);
+  const continued = new Array<boolean>(rank).fill(false);
+  const rowLambda = new Float64Array(rank);
+
+  if (previousH && previousTerms && evolutionRate > 0 && previousTerms.length > 0) {
+    const previousIndex = new Map(previousTerms.map((t, i) => [t, i]));
+    const previousRank = previousH.length / previousTerms.length;
+
+    for (let topic = 0; topic < rank; topic++) {
+      // A row explicitly freed, or beyond what the previous model had, is left
+      // unanchored so a new topic can form in it.
+      if (topic >= previousRank || freeRows?.[topic]) continue;
+
+      const priorOffset = topic * nTerms;
+      const sourceOffset = topic * previousTerms.length;
+      let carried = 0;
+
+      for (let j = 0; j < nTerms; j++) {
+        const sourceColumn = previousIndex.get(terms[j]);
+        if (sourceColumn === undefined) continue;
+        const value = previousH[sourceOffset + sourceColumn];
+        prior[priorOffset + j] = value;
+        carried += value;
+      }
+
+      // A topic whose vocabulary has vanished entirely cannot be continued —
+      // anchoring to an all-zero prior would drag the row to zero and waste the
+      // slot rather than preserving anything.
+      if (carried <= 0) continue;
+
+      continued[topic] = true;
+      rowLambda[topic] = evolutionRate;
+
+      // Start from the prior rather than from noise. Random initialisation
+      // would make the first iterations undo the continuity the penalty is
+      // there to maintain.
+      for (let j = 0; j < nTerms; j++) {
+        h[priorOffset + j] = prior[priorOffset + j] + (rand() * 0.05 + 0.01) * scale;
+      }
+    }
+  }
+
+  let previousObjective = Number.POSITIVE_INFINITY;
+  let error = Number.POSITIVE_INFINITY;
+  let objective = Number.POSITIVE_INFINITY;
   let iteration = 0;
 
   // Scratch buffers, reused across iterations.
@@ -175,8 +294,31 @@ export function factorize(
       }
     }
 
-    for (let i = 0; i < h.length; i++) {
-      h[i] *= wtv[i] / (denomH[i] + EPSILON);
+    // Multiplicative update with the temporal penalty folded in.
+    //
+    // The gradient of ‖V − WH‖² + λ‖H − H_prev‖² with respect to H is
+    //   2(WᵀWH − WᵀV) + 2λ(H − H_prev)
+    // and the standard majorisation splits it into the negative part, which
+    // becomes the numerator, and the positive part, which becomes the
+    // denominator:
+    //   H ← H ⊙ (WᵀV + λ·H_prev) ⊘ (WᵀWH + λ·H)
+    //
+    // Both added terms are non-negative, so non-negativity still holds without
+    // a projection step, and at λ = 0 this is exactly Lee & Seung — which the
+    // tests assert rather than assume.
+    for (let topic = 0; topic < rank; topic++) {
+      const lambda = rowLambda[topic];
+      const offset = topic * nTerms;
+
+      if (lambda === 0) {
+        for (let j = offset; j < offset + nTerms; j++) {
+          h[j] *= wtv[j] / (denomH[j] + EPSILON);
+        }
+      } else {
+        for (let j = offset; j < offset + nTerms; j++) {
+          h[j] *= (wtv[j] + lambda * prior[j]) / (denomH[j] + lambda * h[j] + EPSILON);
+        }
+      }
     }
 
     // ---- W update -----------------------------------------------------------
@@ -237,16 +379,43 @@ export function factorize(
 
       error = Math.sqrt(Math.max(0, vNormSq - 2 * crossTerm + quadTerm));
 
-      const improvement = (previousError - error) / (previousError || 1);
+      // The penalty, λ‖H − H_prev‖², summed only over anchored rows.
+      let penalty = 0;
+      for (let topic = 0; topic < rank; topic++) {
+        const lambda = rowLambda[topic];
+        if (lambda === 0) continue;
+        const offset = topic * nTerms;
+        for (let j = offset; j < offset + nTerms; j++) {
+          const delta = h[j] - prior[j];
+          penalty += lambda * delta * delta;
+        }
+      }
+
+      // Convergence is tested on the full objective, not the reconstruction
+      // alone. Watching only half of a two-term objective can call it converged
+      // while the other half is still moving.
+      objective = Math.sqrt(error * error + penalty);
+
+      const improvement = (previousObjective - objective) / (previousObjective || 1);
       if (Number.isFinite(improvement) && improvement >= 0 && improvement < tolerance) {
         iteration++;
         break;
       }
-      previousError = error;
+      previousObjective = objective;
     }
   }
 
-  return { k: rank, terms, h, w, documentCount: nDocs, error, iterations: iteration };
+  return {
+    k: rank,
+    terms,
+    h,
+    w,
+    documentCount: nDocs,
+    error,
+    objective,
+    iterations: iteration,
+    continued: continued.slice(0, rank),
+  };
 }
 
 export interface TopicDescriptor {

@@ -166,6 +166,26 @@ export async function lexiconStage(
 
     const existingByTerm = new Map((existing ?? []).map((row) => [row.term, row]));
 
+    // Where each term is actually used (feature F06, and the specification's
+    // "regional lexicon mapping" KPI).
+    //
+    // The region column has existed since migration 05 and was null on every
+    // row, because this stage passed a literal null and nothing ever noticed —
+    // the column being present made the feature look supported. Documents
+    // inherit a region from their source, so a term's region is the region
+    // whose documents use it most.
+    //
+    // A term is only attributed when one region clearly dominates. A word used
+    // evenly across regions is not regional vocabulary, it is just vocabulary,
+    // and labelling it with whichever region happened to be one document ahead
+    // would manufacture a regional finding out of a tie.
+    const regionByTerm = await mapTermRegions(
+      context,
+      grassrootsTerms.map((t) => t.term),
+      targetStart,
+      targetEnd,
+    );
+
     const rows = grassrootsTerms.map((entry) => {
       const previous = existingByTerm.get(entry.term);
       const occurrenceCount = (previous?.occurrence_count ?? 0) + entry.countA;
@@ -173,7 +193,7 @@ export async function lexiconStage(
       return {
         term: entry.term,
         language: "en",
-        region: null,
+        region: regionByTerm.get(entry.term) ?? null,
         first_detected_date: previous?.first_detected_date ?? windowDate,
         last_seen_date: windowDate,
         // Distinctiveness × log-damped volume. Ranking on z alone surfaces rare
@@ -298,4 +318,49 @@ async function raiseEmergenceAlerts(
   );
 
   if (error) context.log(`[lexicon] emergence alert failed: ${error.message}`);
+}
+
+/**
+ * Attribute each term to a region, where one dominates.
+ *
+ * Calls term_region_distribution() per term rather than scanning the corpus in
+ * the worker: the match is a substring test over every document in the window,
+ * which the database can do against its own pages and the worker cannot do
+ * without paging the whole corpus across the wire.
+ */
+async function mapTermRegions(
+  context: PipelineContext,
+  terms: string[],
+  windowStart: Date,
+  windowEnd: Date,
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (terms.length === 0) return out;
+
+  const start = toDateString(windowStart);
+  const end = toDateString(windowEnd);
+
+  for (const term of terms) {
+    const { data, error } = await context.db.rpc("term_region_distribution", {
+      candidate: term,
+      window_start: start,
+      window_end: end,
+    });
+
+    if (error || !data || data.length === 0) continue;
+
+    const rows = data as Array<{ region: string; occurrences: number }>;
+    const total = rows.reduce((sum, r) => sum + Number(r.occurrences), 0);
+    if (total === 0) continue;
+
+    const leader = rows[0];
+    const share = Number(leader.occurrences) / total;
+
+    // Two thirds of a term's uses in one region, with enough uses for the
+    // proportion to mean something. Below that it is shared vocabulary and is
+    // left unattributed, which is a truthful outcome rather than a missing one.
+    if (share >= 0.66 && total >= 5) out.set(term, leader.region);
+  }
+
+  return out;
 }

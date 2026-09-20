@@ -320,6 +320,45 @@ export interface IngestionMessage {
 
 // ── Views and function returns ──────────────────────────────────────────────
 
+/**
+ * The five KPIs named in section 8 of the specification.
+ *
+ * Separate from DashboardKpi, which counts pipeline health — live sources,
+ * corpus size, open alerts. Those describe whether the machine is running.
+ * These describe whether it achieved what it was commissioned to achieve, and
+ * only one of the two was on screen.
+ *
+ * Every figure arrives with the sample behind it so the UI can refuse to print
+ * a confident number that rests on four observations.
+ */
+export interface SpecKpi {
+  /** KPI 1 · Trend detection accuracy. Null until anything is adjudicated. */
+  trend_detection_accuracy: number | null;
+  trend_confirmed: number;
+  trend_rejected: number;
+  trend_reviewed: number;
+  trend_detected: number;
+
+  /** KPI 2 · Research time reduction. Machine seconds are measured, not modelled. */
+  machine_seconds: number;
+  documents: number;
+  corpus_words: number;
+
+  /** KPI 3 · Narrative alignment score: 1 - Jensen-Shannon divergence. */
+  narrative_alignment_score: number | null;
+  alignment_sample_size: number | null;
+  alignment_date: string | null;
+
+  /** KPI 4 · Emerging topic identification. */
+  emerged_total: number;
+  emerged_persisting: number;
+
+  /** KPI 5 · Regional lexicon mapping. */
+  regional_terms_mapped: number;
+  regional_terms_total: number;
+  regions_covered: number;
+}
+
 export interface DashboardKpi {
   live_sources: number;
   messages_per_minute: number;
@@ -363,6 +402,13 @@ export interface SemanticDriftRow {
   baseline_occurrences: number;
   current_occurrences: number;
   is_validated: boolean;
+  /**
+   * What a researcher concluded, or null if nobody has looked.
+   *
+   * Distinct from is_validated, which cannot express a rejection. Trend
+   * detection accuracy is computed from this.
+   */
+  review_outcome: "confirmed" | "rejected" | null;
   validated_by_name: string | null;
   evidence_strength: "low" | "moderate" | "strong";
   region: string | null;

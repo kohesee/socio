@@ -25,6 +25,7 @@ import type {
   ResearchHypothesis,
   SemanticDriftRow,
   TopicEvolutionRow,
+  SpecKpi,
 } from "@/lib/supabase/types";
 
 function warn(what: string, message: string): void {
@@ -40,6 +41,24 @@ export async function getDashboardKpi(): Promise<DashboardKpi | null> {
     return null;
   }
   return (data as DashboardKpi | null) ?? null;
+}
+
+/**
+ * The specification's five Expected Outcome KPIs.
+ *
+ * Read from a view rather than assembled here, so the same definitions are
+ * available to anyone connecting with psql and the figures on screen cannot
+ * quietly diverge from the figures in the database.
+ */
+export async function getSpecKpi(): Promise<SpecKpi | null> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.from("v_spec_kpi").select("*").maybeSingle();
+
+  if (error) {
+    warn("specification KPIs", error.message);
+    return null;
+  }
+  return (data as SpecKpi | null) ?? null;
 }
 
 export async function getTopicEvolution(limit = 400): Promise<TopicEvolutionRow[]> {

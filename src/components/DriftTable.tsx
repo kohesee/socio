@@ -9,9 +9,11 @@
  */
 
 import { useState, useTransition } from "react";
-import { revokeShiftValidation, validateShift } from "@/app/actions";
+import { rejectShift, revokeShiftValidation, validateShift } from "@/app/actions";
 import { Badge } from "@/components/ui/Badge";
 import type { SemanticDriftRow } from "@/lib/supabase/types";
+
+type ReviewState = "unreviewed" | "confirmed" | "rejected";
 
 export function DriftTable({
   rows,
@@ -21,18 +23,30 @@ export function DriftTable({
   canValidate: boolean;
 }) {
   const [pending, startTransition] = useTransition();
-  const [overrides, setOverrides] = useState<Map<string, boolean>>(new Map());
+  /**
+   * Optimistic review state, three-valued.
+   *
+   * It used to be a boolean, which is exactly the shape of the problem: a
+   * researcher could agree with the detector or say nothing, and disagreement
+   * had nowhere to go. Trend detection accuracy — the specification's first
+   * KPI — is confirmed / (confirmed + rejected), and with no way to record a
+   * rejection it was pinned at 100% however badly the detector performed.
+   */
+  const [overrides, setOverrides] = useState<Map<string, ReviewState>>(new Map());
   const [error, setError] = useState<string | null>(null);
 
-  function toggle(row: SemanticDriftRow, currentlyValidated: boolean) {
+  function review(row: SemanticDriftRow, next: ReviewState) {
     startTransition(async () => {
       setError(null);
-      const result = currentlyValidated
-        ? await revokeShiftValidation(row.shift_id)
-        : await validateShift(row.shift_id);
+      const result =
+        next === "confirmed"
+          ? await validateShift(row.shift_id)
+          : next === "rejected"
+            ? await rejectShift(row.shift_id)
+            : await revokeShiftValidation(row.shift_id);
 
       if (result.ok) {
-        setOverrides((previous) => new Map(previous).set(row.shift_id, !currentlyValidated));
+        setOverrides((previous) => new Map(previous).set(row.shift_id, next));
       } else {
         setError(result.message);
       }
@@ -64,7 +78,9 @@ export function DriftTable({
         </thead>
         <tbody>
           {rows.map((row) => {
-            const isValidated = overrides.get(row.shift_id) ?? row.is_validated;
+            const state: ReviewState =
+              overrides.get(row.shift_id) ??
+              (row.review_outcome ?? (row.is_validated ? "confirmed" : "unreviewed"));
             const combined = row.baseline_occurrences + row.current_occurrences;
 
             return (
@@ -112,9 +128,9 @@ export function DriftTable({
                 </td>
 
                 <td>
-                  {isValidated ? (
+                  {state === "confirmed" ? (
                     <div>
-                      <Badge tone="success">Validated</Badge>
+                      <Badge tone="success">Confirmed</Badge>
                       {row.validated_by_name ? (
                         <div className="mt-0.5 text-2xs" style={{ color: "var(--text-tertiary)" }}>
                           {row.validated_by_name}
@@ -123,7 +139,29 @@ export function DriftTable({
                       {canValidate ? (
                         <button
                           type="button"
-                          onClick={() => toggle(row, true)}
+                          onClick={() => review(row, "unreviewed")}
+                          disabled={pending}
+                          className="mt-1 text-xs underline disabled:opacity-60"
+                          style={{ color: "var(--text-tertiary)" }}
+                        >
+                          Withdraw
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : state === "rejected" ? (
+                    <div>
+                      <Badge tone="danger" title="A researcher read the documents and judged this shift spurious. Counts against trend detection accuracy.">
+                        Did not hold up
+                      </Badge>
+                      {row.validated_by_name ? (
+                        <div className="mt-0.5 text-2xs" style={{ color: "var(--text-tertiary)" }}>
+                          {row.validated_by_name}
+                        </div>
+                      ) : null}
+                      {canValidate ? (
+                        <button
+                          type="button"
+                          onClick={() => review(row, "unreviewed")}
                           disabled={pending}
                           className="mt-1 text-xs underline disabled:opacity-60"
                           style={{ color: "var(--text-tertiary)" }}
@@ -135,23 +173,29 @@ export function DriftTable({
                   ) : (
                     <div>
                       <Badge tone="neutral" title="No researcher has reviewed the underlying documents.">
-                        Provisional
+                        Unreviewed
                       </Badge>
                       {canValidate ? (
-                        <button
-                          type="button"
-                          onClick={() => toggle(row, false)}
-                          disabled={pending}
-                          className="mt-1 block rounded-md border px-2 py-0.5 text-xs font-medium disabled:opacity-60"
-                          style={{
-                            borderColor: "var(--border-default)",
-                            background: "var(--surface-base)",
-                            color: "var(--text-secondary)",
-                          }}
-                          title="Confirms you have read the underlying documents and agree the shift is real. Recorded against your name in the audit log."
-                        >
-                          Validate
-                        </button>
+                        <div className="mt-1 flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => review(row, "confirmed")}
+                            disabled={pending}
+                            className="btn btn-secondary btn-sm disabled:opacity-60"
+                            title="Confirms you have read the underlying documents and agree the shift is real. Recorded against your name in the audit log."
+                          >
+                            Holds up
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => review(row, "rejected")}
+                            disabled={pending}
+                            className="btn btn-secondary btn-sm disabled:opacity-60"
+                            title="Records that the documents do not support this shift. This is what makes trend detection accuracy a measurement rather than a tautology."
+                          >
+                            Does not
+                          </button>
+                        </div>
                       ) : null}
                     </div>
                   )}

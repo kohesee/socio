@@ -115,16 +115,70 @@ The corpus is cut into weekly windows and each is factorised independently. A
 topic that persists comes back with different axes, a different index and often a
 different label, so identity has to be re-established.
 
-`matchToStoredTopics()` compares each freshly fitted topic against the **stored**
-topic-term distributions by cosine similarity, greedily assigning above a
-threshold. A match inherits that topic's row and its accumulated timeline;
-anything unmatched is a genuinely new topic. Topics with no documents for three
-consecutive windows retire — topic death matters as much as topic birth.
+The factorisation carries the previous window's topics into the next as a prior:
 
-Blei & Lafferty's Dynamic Topic Model chains the priors instead, which is more
-principled and assumes topics evolve smoothly. That assumption is wrong for this
-corpus, where the interesting events are precisely the abrupt appearances of
-vocabulary that did not exist the week before.
+```
+min_{W,H >= 0}  ||V_t - W_t H_t||^2_F  +  lambda ||H_t - H_{t-1}||^2_F
+```
+
+The second term is the evolution prior. Topics may move, and movement costs.
+`lambda` is the counterpart of `1/sigma^2` in Blei & Lafferty's state-space
+formulation: at 0 this is an independent Lee & Seung fit, and at large values
+topics are pinned nearly still.
+
+The multiplicative update follows from splitting the gradient into its positive
+and negative parts:
+
+```
+H <- H * (W^T V + lambda H_prev) / (W^T W H + lambda H + eps)
+```
+
+Both added terms are non-negative, so non-negativity is preserved without a
+projection step, and at `lambda = 0` it reduces exactly to the original rule —
+which `scripts/test-dtm.ts` asserts byte-for-byte rather than assuming.
+
+**Why this matters more than smoothness.** The obvious benefit is that topics
+evolve instead of being refitted. The larger one is that topic identity stops
+being a guess. Row *i* of `H_t` is the successor of row *i* of `H_{t-1}` by
+construction, so each live topic owns a row of the model (`topic_master.model_row`)
+and keeps it for life. Nothing downstream has to reconstruct which new topic
+corresponds to which old one by comparing outputs that refitting has already
+degraded. Cosine matching survives only as a fallback, for a topic that retired
+and returned.
+
+**Birth and death.** A fixed-rank factorisation whose every row is held cannot
+represent a new subject — the model can only deform what it has. The first
+dynamic run showed this exactly: all twelve topics tracked all thirty-five
+windows, and nothing new appeared in ten weeks of corpus. Perfect stability is
+a poor result for a platform meant to catch emerging concerns. So the rank
+carries spare unanchored rows, and a spare row becomes a topic only when it
+holds a real share of the window's documents — NMF puts mass in every row it is
+given, so persisting them unconditionally created three topics per window until
+the rank ceiling, which is birth with nothing born. Retirement frees the row
+again.
+
+**Measured effect.** Against the same corpus, replacing independent fits plus
+post-hoc matching with this:
+
+| | before | after |
+|---|---|---|
+| live topics | ~26 | 18 |
+| mean timeline length | fragmented | 33.6 of 35 windows |
+| shortest timeline | 1 point | 27 points |
+| topics "emerging" | 36 | 6 |
+
+The emergence figure falling is the improvement, not a regression. Most of the
+earlier 36 were the same subjects being rediscovered under new identities
+because nothing carried them across windows — churn counted as emergence. The
+six that remain persisted into later windows.
+
+**What this is and is not.** This is the NMF formulation of dynamic topic
+modelling (Saha & Sindhwani 2012; Greene & Cross 2016, who apply it to political
+text). It is not Blei & Lafferty's LDA-DTM, which chains multinomial natural
+parameters through a Gaussian state space and infers them with variational
+Kalman smoothing. The NMF form fits the TF-IDF pipeline this platform already
+runs on, and gives the same three properties: chained topics, a tunable
+evolution rate, and birth and death.
 
 ### Coherence
 

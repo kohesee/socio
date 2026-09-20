@@ -134,16 +134,30 @@ export async function driftStage(
   options: { targetWindowStart?: Date } = {},
 ): Promise<StageResult> {
   return runStage(context, "drift", async () => {
-    const { windowDays, driftThreshold, minDriftOccurrences } = context.config;
+    const { windowDays, windowStepDays, driftThreshold, minDriftOccurrences } = context.config;
 
     // Defaults to the two most recent complete windows. `targetWindowStart`
     // names the *current* side of the pair, so the backfill can walk the whole
     // history one consecutive pair at a time.
-    const liveWindowStart = windowStart(new Date(), windowDays);
+    const liveWindowStart = windowStart(new Date(), windowDays, windowStepDays);
     const currentStart =
       options.targetWindowStart ??
       new Date(liveWindowStart.getTime() - windowDays * 86_400_000);
     const currentEnd = windowEnd(currentStart, windowDays);
+
+    /*
+     * The baseline is one full *span* back, not one step.
+     *
+     * This is the one place sliding windows must not be used naively. Two
+     * windows a single 2-day step apart share five of their seven days, so
+     * their embedding spaces are built from nearly the same text and every
+     * drift score would be crushed towards zero — the method would measure the
+     * overlap rather than the language. Stepping a full span back gives two
+     * disjoint 7-day corpora to compare, while the *sequence* of such
+     * comparisons still advances every 2 days.
+     *
+     * So: disjoint windows for each measurement, overlapping series of them.
+     */
     const baselineStart = new Date(currentStart.getTime() - windowDays * 86_400_000);
     const baselineEnd = currentStart;
 

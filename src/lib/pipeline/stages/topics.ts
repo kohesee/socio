@@ -30,6 +30,7 @@ import {
   type StageResult,
   runStage,
   toDateString,
+  previousWindow,
   windowEnd,
   windowStart,
 } from "../context";
@@ -85,11 +86,46 @@ async function loadWindow(
   return documents;
 }
 
-/** Fit NMF over a window's documents. */
+/**
+ * Minimum documents in each register before a term counts as shared vocabulary.
+ *
+ * One official document mentioning a word the public uses constantly is not
+ * evidence the two registers share it.
+ */
+const SHARED_VOCABULARY_MIN_DOCS = 3;
+
+/**
+ * Fit NMF over a window's documents, on **shared vocabulary only**.
+ *
+ * This restriction is the difference between a topic model that discovers
+ * subjects and one that rediscovers the register split.
+ *
+ * Official and public writing differ in almost every word that is not a subject
+ * noun — one says "the outlay sanctioned for water has been fully utilised",
+ * the other says "the tank stays empty". Those phrasings are the highest-weight
+ * features in the matrix, so an unrestricted NMF finds *them* first and returns
+ * topics like "sanctioned outlay · utilised" holding 134 official documents and
+ * zero public ones. Every topic is then a register, the register_balance column
+ * is ±1 by construction, and the whole state-versus-grassroots comparison has
+ * nothing to compare because the two sides never land in the same topic.
+ *
+ * Restricting the vocabulary to terms both registers actually use removes the
+ * register signal from the factorisation and leaves the subject signal, which
+ * is what the topics are supposed to be. "water", "supply", "connection" are
+ * kept; "sanctioned outlay" and "tanker" are not.
+ *
+ * The excluded vocabulary is not discarded from the platform — it is precisely
+ * what the align stage reports, per topic, as each register's characteristic
+ * way of describing that subject. Topics are found on what the two sides share;
+ * the comparison is made on what they do not.
+ *
+ * Falls back to the full vocabulary when too little is shared, because a topic
+ * model over forty terms is worse than one contaminated by register.
+ */
 function fitWindow(
   documents: WindowDocument[],
   topicCount: number,
-): { model: TopicModel; documentSets: Array<Set<string>> } {
+): { model: TopicModel; documentSets: Array<Set<string>>; sharedVocabulary: number } {
   const stopwords = stopwordsFor("register-comparison");
 
   const tokenised = documents.map((doc) => {
@@ -97,9 +133,35 @@ function fitWindow(
     return [...unigrams, ...ngrams(unigrams, 2)];
   });
 
-  const tfidf = buildTfidf(tokenised, {
+  // Document frequency per register.
+  const stateDf = new Map<string, number>();
+  const grassrootsDf = new Map<string, number>();
+
+  for (let i = 0; i < documents.length; i++) {
+    const register = documents[i].author_type;
+    if (register !== "state" && register !== "grassroots") continue;
+
+    const target = register === "state" ? stateDf : grassrootsDf;
+    for (const term of new Set(tokenised[i])) {
+      target.set(term, (target.get(term) ?? 0) + 1);
+    }
+  }
+
+  const shared = new Set<string>();
+  for (const [term, count] of stateDf) {
+    if (count < SHARED_VOCABULARY_MIN_DOCS) continue;
+    if ((grassrootsDf.get(term) ?? 0) >= SHARED_VOCABULARY_MIN_DOCS) shared.add(term);
+  }
+
+  // Below this the restriction leaves too little to model.
+  const useShared = shared.size >= 40;
+  const forModelling = useShared
+    ? tokenised.map((tokens) => tokens.filter((t) => shared.has(t)))
+    : tokenised;
+
+  const tfidf = buildTfidf(forModelling, {
     minDocumentFrequency: 2,
-    maxDocumentFrequencyRatio: 0.4,
+    maxDocumentFrequencyRatio: 0.6,
     maxFeatures: 8000,
   });
 
@@ -111,7 +173,13 @@ function fitWindow(
     seed: 42,
   });
 
-  return { model, documentSets: tokenised.map((tokens) => new Set(tokens)) };
+  return {
+    model,
+    // Coherence is judged against the full text, not the restricted view — a
+    // topic's words either co-occur in real documents or they do not.
+    documentSets: tokenised.map((tokens) => new Set(tokens)),
+    sharedVocabulary: useShared ? shared.size : 0,
+  };
 }
 
 export async function topicStage(
@@ -119,7 +187,7 @@ export async function topicStage(
   options: { targetWindowStart?: Date } = {},
 ): Promise<StageResult> {
   return runStage(context, "topics", async () => {
-    const { windowDays, topicCount } = context.config;
+    const { windowDays, windowStepDays, topicCount } = context.config;
 
     // Defaults to the most recent *complete* window. Modelling a window still
     // accumulating documents would produce a frequency that changes every tick
@@ -127,7 +195,7 @@ export async function topicStage(
     //
     // `targetWindowStart` lets the backfill walk historical windows in order,
     // which is what builds a timeline with more than one point in it.
-    const currentWindowStart = windowStart(new Date(), windowDays);
+    const currentWindowStart = windowStart(new Date(), windowDays, windowStepDays);
     const targetStart =
       options.targetWindowStart ??
       new Date(currentWindowStart.getTime() - windowDays * 86_400_000);
@@ -145,7 +213,7 @@ export async function topicStage(
     }
 
     const model = await ensureModel(context, "topic_model");
-    const { model: fitted, documentSets } = fitWindow(documents, topicCount);
+    const { model: fitted, documentSets, sharedVocabulary } = fitWindow(documents, topicCount);
     const descriptors = describeTopics(fitted);
 
     // -- Topic identity ---------------------------------------------------
@@ -160,7 +228,10 @@ export async function topicStage(
     // distributions by cosine similarity. A match above threshold inherits that
     // topic's row and its accumulated history; anything unmatched is a genuinely
     // new topic and gets a new row.
-    const previousStart = new Date(targetStart.getTime() - windowDays * 86_400_000);
+    // One *step* back, not one span. With sliding windows the adjacent
+    // observation is a step away; comparing against a full span back would skip
+    // every intermediate window and throw away the resolution sliding buys.
+    const previousStart = previousWindow(targetStart, windowStepDays);
 
     const { data: existingTopics, error: existingError } = await context.db
       .from("topic_master")
@@ -184,8 +255,14 @@ export async function topicStage(
       sentiments: [] as number[],
     }));
 
+    // Per-document assignment, kept so it can be written back to
+    // nlp_processing_result once the topic ids are known.
+    const assignments: Array<{ contentId: string; topicIndex: number; confidence: number }> = [];
+
     for (let d = 0; d < documents.length; d++) {
-      const { topicIndex } = assignDocument(fitted, d);
+      const { topicIndex, confidence } = assignDocument(fitted, d);
+      assignments.push({ contentId: documents[d].content_id, topicIndex, confidence });
+
       const tally = tallies[topicIndex];
       if (!tally) continue;
 
@@ -296,6 +373,8 @@ export async function topicStage(
       if (timelineError) throw new Error(`timeline write failed: ${timelineError.message}`);
     }
 
+    await persistAssignments(context, assignments, topicIdByIndex);
+
     const idToIndex = new Map([...topicIdByIndex].map(([index, id]) => [id, index]));
     await raiseTopicAlerts(context, descriptors, timelineRows, idToIndex);
 
@@ -307,7 +386,10 @@ export async function topicStage(
       message:
         `window ${toDateString(targetStart)} · ${documents.length} docs · ` +
         `${descriptors.length} topics · ${matched.size} continued · ` +
-        `${newDescriptors.length} new · reconstruction error ${fitted.error.toFixed(2)}`,
+        `${newDescriptors.length} new · ` +
+        (sharedVocabulary > 0
+          ? `fitted on ${sharedVocabulary} shared terms`
+          : "fitted on full vocabulary (too little shared)"),
     };
   });
 }
@@ -359,10 +441,12 @@ async function retireStaleTopics(
   context: PipelineContext,
   currentWindow: Date,
   windowDays: number,
-  staleWindows = 3,
+  staleSpans = 3,
 ): Promise<void> {
+  // Measured in window *spans*, not steps: with a 2-day step, three steps is
+  // six days and would retire a topic that merely had a quiet week.
   const cutoff = toDateString(
-    new Date(currentWindow.getTime() - staleWindows * windowDays * 86_400_000),
+    new Date(currentWindow.getTime() - staleSpans * windowDays * 86_400_000),
   );
 
   const { data: active, error } = await context.db
@@ -399,4 +483,45 @@ async function retireStaleTopics(
 
   if (retireError) context.log(`[topics] could not retire topics: ${retireError.message}`);
   else context.log(`[topics] retired ${stale.length} stale topics`);
+}
+
+/**
+ * Write each document's topic back to nlp_processing_result.
+ *
+ * The specification gives that table a Topic_ID foreign key and it was being
+ * left null on every row — the topic model knew which topic each document
+ * belonged to and then discarded it, so nothing downstream could ask "which
+ * documents are about this subject". The per-topic register vocabulary depends
+ * entirely on being able to ask that.
+ *
+ * With sliding windows a document falls inside several windows and is therefore
+ * assigned several times. Last write wins, so a document carries the assignment
+ * from the most recent window containing it — the one fitted on the most
+ * context. That is the right tie-break.
+ *
+ * Applied through an RPC rather than chunked PostgREST updates so that each
+ * document keeps its own confidence. Chunking forces one value across the whole
+ * chunk, which is a number the model never produced.
+ */
+async function persistAssignments(
+  context: PipelineContext,
+  assignments: Array<{ contentId: string; topicIndex: number; confidence: number }>,
+  topicIdByIndex: Map<number, string>,
+): Promise<void> {
+  const payload = assignments
+    .map((assignment) => {
+      const topicId = topicIdByIndex.get(assignment.topicIndex);
+      if (!topicId) return null;
+      return {
+        content_id: assignment.contentId,
+        topic_id: topicId,
+        confidence: Number(assignment.confidence.toFixed(4)),
+      };
+    })
+    .filter((row): row is NonNullable<typeof row> => row !== null);
+
+  if (payload.length === 0) return;
+
+  const { error } = await context.db.rpc("assign_document_topics", { assignments: payload });
+  if (error) context.log(`[topics] assignment write failed: ${error.message}`);
 }

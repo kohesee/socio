@@ -22,6 +22,13 @@ export interface PipelineConfig {
   driftThreshold: number;
   /** Length of an analysis window in days. */
   windowDays: number;
+  /**
+   * Days between consecutive window starts.
+   *
+   * Equal to windowDays → tumbling (disjoint) windows.
+   * Less than windowDays → sliding (overlapping) windows.
+   */
+  windowStepDays: number;
   /** Minimum occurrences in both windows before drift is measured for a term. */
   minDriftOccurrences: number;
 }
@@ -32,6 +39,11 @@ export function loadConfig(): PipelineConfig {
     topicCount: readInt("PIPELINE_TOPIC_COUNT", 12),
     driftThreshold: readFloat("PIPELINE_DRIFT_THRESHOLD", 0.35),
     windowDays: readInt("PIPELINE_WINDOW_DAYS", 7),
+    // Default 2: a 7-day window advancing every 2 days. See slidingWindows().
+    windowStepDays: Math.min(
+      readInt("PIPELINE_WINDOW_STEP_DAYS", 2),
+      readInt("PIPELINE_WINDOW_DAYS", 7),
+    ),
     minDriftOccurrences: readInt("PIPELINE_MIN_DRIFT_OCCURRENCES", 10),
   };
 }
@@ -134,23 +146,99 @@ export async function runStage(
 }
 
 /**
- * Start of the analysis window containing `date`.
+ * ────────────────────────────────────────────────────────────────────────────
+ * Windowing
+ * ────────────────────────────────────────────────────────────────────────────
+ *
+ * Analysis windows are **sliding**: a fixed span (`windowDays`) that advances by
+ * a smaller stride (`windowStepDays`). With the defaults — 7-day span, 2-day
+ * step — consecutive windows overlap by 5 days and a 10-week corpus yields
+ * ~35 observations instead of 10.
+ *
+ * Why sliding rather than tumbling:
+ *
+ *   Resolution. A tumbling weekly window can only say "this changed sometime in
+ *   week 8". A 2-day step locates the change to within two days, which for a
+ *   platform whose subject is how fast public language reacts to events is the
+ *   difference between a usable measurement and a shrug.
+ *
+ *   Stability. Each window still holds a full 7 days of text, so the topic model
+ *   and the embedding spaces have the same amount of data to work with as
+ *   before. Shrinking the window to gain resolution would instead trade away the
+ *   sample size every one of those methods depends on.
+ *
+ *   Boundary artefacts. With tumbling windows an event landing on a Sunday
+ *   splits across two windows and is diluted in both. Overlapping windows
+ *   guarantee that any 7-day span in the corpus is captured whole by at least
+ *   one window.
+ *
+ * The cost, stated because it affects how the output must be read: consecutive
+ * sliding windows share most of their documents, so their measurements are
+ * **strongly autocorrelated**. A smooth-looking trend in a sliding series is
+ * partly the overlap talking. Any statistic that assumes independent
+ * observations — the hypothesis engine's p-values in particular — is
+ * correspondingly optimistic, and the UI says so where those numbers appear.
  *
  * Windows are anchored to a fixed epoch rather than to "now", so the same
- * calendar day always lands in the same window no matter when the pipeline runs.
- * Without that anchoring, a re-run would slice the corpus differently and every
- * drift score would move.
+ * calendar day always falls in the same set of windows no matter when the
+ * pipeline runs. Without that anchoring a re-run would slice the corpus
+ * differently and every score would move.
  */
 const WINDOW_EPOCH = Date.UTC(2020, 0, 6); // a Monday
 
-export function windowStart(date: Date, windowDays: number): Date {
+/**
+ * Start of the most recent window that has *begun* on or before `date`.
+ *
+ * With sliding windows a date belongs to several windows at once; this returns
+ * the latest of them, which is the one a "current window" calculation wants.
+ */
+export function windowStart(date: Date, windowDays: number, stepDays = windowDays): Date {
+  const step = Math.max(1, Math.min(stepDays, windowDays));
   const days = Math.floor((date.getTime() - WINDOW_EPOCH) / 86_400_000);
-  const windowIndex = Math.floor(days / windowDays);
-  return new Date(WINDOW_EPOCH + windowIndex * windowDays * 86_400_000);
+  const index = Math.floor(days / step);
+  return new Date(WINDOW_EPOCH + index * step * 86_400_000);
 }
 
 export function windowEnd(start: Date, windowDays: number): Date {
   return new Date(start.getTime() + windowDays * 86_400_000);
+}
+
+/** The window one step earlier. */
+export function previousWindow(start: Date, stepDays: number): Date {
+  return new Date(start.getTime() - stepDays * 86_400_000);
+}
+
+/**
+ * Every complete window covering a corpus, oldest first.
+ *
+ * A window is complete when its whole span lies in the past. Windows still
+ * accumulating documents are excluded: any frequency or growth rate computed
+ * from one would be an artefact of when the pipeline happened to run.
+ */
+export function slidingWindows(
+  corpusStart: Date,
+  windowDays: number,
+  stepDays: number,
+  now: Date = new Date(),
+): Date[] {
+  const step = Math.max(1, Math.min(stepDays, windowDays));
+  const first = windowStart(corpusStart, windowDays, step);
+
+  // The last window whose end has already passed.
+  const latestComplete = new Date(
+    windowStart(now, windowDays, step).getTime() - windowDays * 86_400_000,
+  );
+
+  const windows: Date[] = [];
+  for (
+    let cursor = first.getTime();
+    cursor <= latestComplete.getTime();
+    cursor += step * 86_400_000
+  ) {
+    windows.push(new Date(cursor));
+  }
+
+  return windows;
 }
 
 /** `YYYY-MM-DD` in UTC, the format every `date` column here expects. */

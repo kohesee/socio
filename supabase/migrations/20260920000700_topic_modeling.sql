@@ -83,3 +83,105 @@ comment on column public.topic_evolution_timeline.growth_rate is
 create index topic_timeline_period_idx on public.topic_evolution_timeline (time_period desc);
 create index topic_timeline_topic_idx  on public.topic_evolution_timeline (topic_id, time_period desc);
 create index topic_timeline_growth_idx on public.topic_evolution_timeline (growth_rate desc);
+
+-- ----------------------------------------------------------------------------
+-- Register vocabulary within a topic
+--
+-- The spec's "State Narrative Mapping" and the mockup's shared-concepts node
+-- both ask: when the institution and the public discuss the same thing, what
+-- does each of them call it?
+--
+-- Two ranked lists of globally-distinctive vocabulary do not answer that. They
+-- show which words each side favours overall, with no correspondence between
+-- them — read as pairs, which a side-by-side layout invites, they produce
+-- nonsense.
+--
+-- Word-level alignment was tried and rejected. Embedding both registers in one
+-- space and pairing each official term with its nearest public neighbour sounds
+-- right and does not work at this window size: measured on this corpus the best
+-- cross-register similarity was 0.178 against a median of 0.054, and the pairs
+-- it produced ("difficulties" ↔ "alone", "programme" ↔ "notice") were noise
+-- dressed as findings.
+--
+-- What the data does support is correspondence one level up. Documents are
+-- assigned to topics, so "the water topic" contains both registers talking
+-- about water. Within that topic, each register's characteristic vocabulary is
+-- a well-founded comparison: officials write "water supply, pipeline network",
+-- the public writes "tap, tanker, pressure". The claim is "these describe the
+-- same subject", not "these words are synonyms" — weaker, and true.
+-- ----------------------------------------------------------------------------
+create table public.topic_register_vocabulary (
+  vocabulary_id   uuid primary key default gen_random_uuid(),
+  topic_id        uuid not null references public.topic_master (topic_id) on delete cascade,
+
+  register        public.author_type not null
+                    check (register in ('state', 'grassroots')),
+  term            text not null,
+
+  -- Log-odds z-score computed *within this topic*: how much more this register
+  -- uses the term than the other does, among documents about this subject.
+  distinctiveness double precision not null,
+  occurrences     integer not null default 0 check (occurrences >= 0),
+  -- Rank within (topic, register), so the UI can show "the top five" without
+  -- re-sorting and without ties shifting between renders.
+  rank            integer not null check (rank > 0),
+
+  window_start    date not null,
+  window_end      date not null,
+  created_at      timestamptz not null default now(),
+
+  constraint topic_register_vocabulary_unique
+    unique (topic_id, register, term, window_start),
+  constraint topic_register_vocabulary_window_ordered check (window_start <= window_end)
+);
+
+comment on table public.topic_register_vocabulary is
+  'Per-topic, per-register characteristic vocabulary. The correspondence is at topic level: both columns describe the same subject, they are not word-for-word equivalents.';
+comment on column public.topic_register_vocabulary.distinctiveness is
+  'Log-odds z-score against the other register, restricted to documents assigned to this topic.';
+
+create index topic_register_vocabulary_lookup_idx
+  on public.topic_register_vocabulary (topic_id, register, rank);
+create index topic_register_vocabulary_window_idx
+  on public.topic_register_vocabulary (window_start desc);
+
+-- ----------------------------------------------------------------------------
+-- Bulk topic assignment
+--
+-- The topic model produces a per-document topic and a per-document confidence.
+-- Writing those through PostgREST one row at a time is thousands of round trips
+-- per window; writing them in chunks forces one confidence value across a whole
+-- chunk, which is a number nobody computed. This takes the assignments as a
+-- JSON array and applies them in a single statement, each row with its own
+-- confidence.
+-- ----------------------------------------------------------------------------
+create or replace function public.assign_document_topics(assignments jsonb)
+returns integer
+language plpgsql
+as $$
+declare
+  affected integer;
+begin
+  with input as (
+    select
+      (value ->> 'content_id')::uuid        as content_id,
+      (value ->> 'topic_id')::uuid          as topic_id,
+      (value ->> 'confidence')::double precision as confidence
+    from jsonb_array_elements(assignments)
+  )
+  update public.nlp_processing_result r
+  set topic_id = i.topic_id,
+      topic_confidence = i.confidence
+  from input i
+  where r.content_id = i.content_id;
+
+  get diagnostics affected = row_count;
+  return affected;
+end;
+$$;
+
+comment on function public.assign_document_topics is
+  'Applies per-document topic assignments in one statement. Each row keeps its own confidence.';
+
+revoke all on function public.assign_document_topics(jsonb) from public, anon, authenticated;
+grant execute on function public.assign_document_topics(jsonb) to service_role;

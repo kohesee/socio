@@ -1,0 +1,355 @@
+/**
+ * Stage 4 · Semantic drift detection.
+ *
+ * Builds a word-embedding space for the two most recent complete windows,
+ * aligns them by orthogonal Procrustes, and records the terms whose vectors
+ * moved furthest. See `lib/nlp/embeddings.ts` for the method and why it is
+ * this method.
+ *
+ * This is the most expensive stage and the one most able to mislead, so it is
+ * also the most heavily guarded. Every result carries the sample sizes it was
+ * computed from, every flagged term is stored with the collocates that are the
+ * actual evidence, and nothing reaches a researcher marked as validated — a
+ * human has to read the documents and say so.
+ */
+
+import {
+  type WindowEmbedding,
+  alignEmbeddings,
+  embedWindow,
+  measureDrift,
+  toVectorLiteral,
+} from "@/lib/nlp/embeddings";
+import { sentences, tokenStrings } from "@/lib/nlp/tokenize";
+import { stopwordsFor } from "@/lib/nlp/stopwords";
+import type { AuthorType } from "@/lib/supabase/types";
+import {
+  type PipelineContext,
+  type StageResult,
+  runStage,
+  toDateString,
+  windowEnd,
+  windowStart,
+} from "../context";
+import { ensureModel } from "../models";
+
+/** A window with fewer documents than this cannot support a usable space. */
+const MIN_WINDOW_DOCUMENTS = 40;
+
+/** Terms reported per run. Beyond this the list stops being reviewable. */
+const MAX_REPORTED = 25;
+
+interface WindowText {
+  sentences: string[][];
+  documentCount: number;
+  grassrootsCount: number;
+}
+
+/**
+ * Load a window as sentence-bounded token streams.
+ *
+ * Sentence bounding matters: the co-occurrence window must not reach across a
+ * full stop, or the context vectors pick up spurious associations between the
+ * end of one thought and the start of the next.
+ */
+async function loadWindowText(
+  context: PipelineContext,
+  start: Date,
+  end: Date,
+): Promise<WindowText> {
+  const stopwords = stopwordsFor("register-comparison");
+  const pageSize = 1000;
+
+  const out: WindowText = { sentences: [], documentCount: 0, grassrootsCount: 0 };
+
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await context.db
+      .from("digital_content_master")
+      .select("content_text, author_type")
+      .gte("publish_date", start.toISOString())
+      .lt("publish_date", end.toISOString())
+      .not("processed_at", "is", null)
+      .order("publish_date", { ascending: true })
+      .range(offset, offset + pageSize - 1);
+
+    if (error) throw new Error(`could not load drift window: ${error.message}`);
+    if (!data || data.length === 0) break;
+
+    for (const row of data) {
+      out.documentCount++;
+      if ((row.author_type as AuthorType) === "grassroots") out.grassrootsCount++;
+
+      for (const sentence of sentences(row.content_text)) {
+        const tokens = tokenStrings(sentence, { extraStopwords: stopwords });
+        // A two-token sentence gives the co-occurrence counter nothing to work
+        // with and mostly adds noise.
+        if (tokens.length >= 3) out.sentences.push(tokens);
+      }
+    }
+
+    if (data.length < pageSize) break;
+  }
+
+  return out;
+}
+
+/** Persist per-window term vectors so the UI can explore the space. */
+async function storeVectors(
+  context: PipelineContext,
+  embedding: WindowEmbedding,
+  modelName: string,
+  terms: string[],
+): Promise<void> {
+  const rows = terms
+    .map((term) => {
+      const row = embedding.index.get(term);
+      if (row === undefined) return null;
+
+      const vector = embedding.vectors.data.subarray(
+        row * embedding.vectors.cols,
+        (row + 1) * embedding.vectors.cols,
+      );
+
+      return {
+        content_id: null,
+        term,
+        window_start: toDateString(embedding.windowStart),
+        vector_data: toVectorLiteral(vector),
+        model_name: modelName,
+      };
+    })
+    .filter((r): r is NonNullable<typeof r> => r !== null);
+
+  if (rows.length === 0) return;
+
+  const { error } = await context.db
+    .from("embedding_store")
+    .upsert(rows, { onConflict: "term,window_start,model_name" });
+
+  if (error) context.log(`[drift] vector write failed: ${error.message}`);
+}
+
+export async function driftStage(
+  context: PipelineContext,
+  options: { targetWindowStart?: Date } = {},
+): Promise<StageResult> {
+  return runStage(context, "drift", async () => {
+    const { windowDays, driftThreshold, minDriftOccurrences } = context.config;
+
+    // Defaults to the two most recent complete windows. `targetWindowStart`
+    // names the *current* side of the pair, so the backfill can walk the whole
+    // history one consecutive pair at a time.
+    const liveWindowStart = windowStart(new Date(), windowDays);
+    const currentStart =
+      options.targetWindowStart ??
+      new Date(liveWindowStart.getTime() - windowDays * 86_400_000);
+    const currentEnd = windowEnd(currentStart, windowDays);
+    const baselineStart = new Date(currentStart.getTime() - windowDays * 86_400_000);
+    const baselineEnd = currentStart;
+
+    const [baselineText, currentText] = await Promise.all([
+      loadWindowText(context, baselineStart, baselineEnd),
+      loadWindowText(context, currentStart, currentEnd),
+    ]);
+
+    if (
+      baselineText.documentCount < MIN_WINDOW_DOCUMENTS ||
+      currentText.documentCount < MIN_WINDOW_DOCUMENTS
+    ) {
+      return {
+        processed: 0,
+        failed: 0,
+        skipped: true,
+        message:
+          `insufficient corpus — baseline ${baselineText.documentCount}, ` +
+          `current ${currentText.documentCount} documents (need ${MIN_WINDOW_DOCUMENTS} each)`,
+      };
+    }
+
+    const model = await ensureModel(context, "semantic_shift_model");
+    const embeddingModel = await ensureModel(context, "embedding_model");
+
+    // The embedding vocabulary is deliberately wider than the drift-reporting
+    // threshold. Procrustes alignment is fitted on the terms the two windows
+    // share, so a narrow vocabulary means few anchors and a rotation estimated
+    // from too little — which manufactures drift rather than measuring it.
+    // Every additional common word is a usable anchor even though no one will
+    // ever ask whether "district" drifted. Reporting still requires
+    // `minDriftOccurrences`; this only widens the space the rotation is fitted in.
+    const embeddingMinCount = Math.max(3, Math.floor(minDriftOccurrences / 2));
+
+    const baseline = embedWindow(baselineText.sentences, baselineStart, baselineEnd, {
+      minCount: embeddingMinCount,
+    });
+    const current = embedWindow(currentText.sentences, currentStart, currentEnd, {
+      minCount: embeddingMinCount,
+    });
+
+    if (baseline.terms.length === 0 || current.terms.length === 0) {
+      return {
+        processed: 0,
+        failed: 0,
+        skipped: true,
+        message: "no terms met the minimum occurrence threshold in one of the windows",
+      };
+    }
+
+    // Alignment throws when the windows share too little vocabulary to fit a
+    // meaningful rotation. That is a refusal to produce a number, not a bug:
+    // unaligned drift scores would be measuring the SVD, not the language.
+    let aligned: WindowEmbedding;
+    try {
+      aligned = alignEmbeddings(baseline, current);
+    } catch (error) {
+      return {
+        processed: 0,
+        failed: 0,
+        skipped: true,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+
+    const measurements = measureDrift(baseline, aligned, minDriftOccurrences);
+    const flagged = measurements
+      .filter((m) => m.score >= driftThreshold)
+      .slice(0, MAX_REPORTED);
+
+    if (flagged.length === 0) {
+      return {
+        processed: 0,
+        failed: 0,
+        message: `no term exceeded the drift threshold of ${driftThreshold} (${measurements.length} compared)`,
+      };
+    }
+
+    // Dated by the window the comparison ran over, not by wall-clock "today".
+    // The unique constraint is (term, detection_date), so stamping every
+    // backfilled window with the same date would make each window overwrite the
+    // last and leave a single row per term where there should be a history.
+    const detectionDate = toDateString(currentStart);
+
+    const shiftRows = flagged.map((measurement) => {
+      return {
+        term: measurement.term,
+        // The "meaning" strings are a gloss over the collocates, phrased so
+        // they cannot be mistaken for a definition the platform is asserting.
+        original_context: `Previously appeared alongside: ${measurement.baselineNeighbours.join(", ") || "—"}`,
+        new_context: `Now appears alongside: ${measurement.currentNeighbours.join(", ") || "—"}`,
+        shift_score: Number(measurement.score.toFixed(4)),
+        detection_date: detectionDate,
+        baseline_window_start: toDateString(baselineStart),
+        baseline_window_end: toDateString(new Date(baselineEnd.getTime() - 86_400_000)),
+        current_window_start: toDateString(currentStart),
+        current_window_end: toDateString(new Date(currentEnd.getTime() - 86_400_000)),
+        baseline_occurrences: measurement.baselineCount,
+        current_occurrences: measurement.currentCount,
+        model_id: model.model_id,
+      };
+    });
+
+    const { error: shiftError } = await context.db
+      .from("semantic_shift_analysis")
+      .upsert(shiftRows, { onConflict: "term,detection_date" });
+
+    if (shiftError) throw new Error(`drift write failed: ${shiftError.message}`);
+
+    await Promise.all([
+      storeVectors(context, baseline, embeddingModel.model_name, flagged.map((f) => f.term)),
+      storeVectors(context, aligned, embeddingModel.model_name, flagged.map((f) => f.term)),
+    ]);
+
+    await recordLexiconEvolution(context, flagged, detectionDate);
+    await raiseDriftAlerts(context, flagged);
+
+    return {
+      processed: flagged.length,
+      failed: 0,
+      message:
+        `${measurements.length} terms compared · ${flagged.length} above ${driftThreshold} · ` +
+        `top: ${flagged[0].term} (${flagged[0].score.toFixed(3)})`,
+    };
+  });
+}
+
+/**
+ * Mirror drift findings into the grassroots lexicon's evolution history.
+ *
+ * Only terms already tracked as grassroots vocabulary get a row. A drifting
+ * term that is not in the lexicon is still recorded in
+ * `semantic_shift_analysis`; it just has no lexicon entry to attach a history
+ * to, and inventing one would assert the term is grassroots vocabulary on no
+ * evidence beyond its having moved.
+ */
+async function recordLexiconEvolution(
+  context: PipelineContext,
+  flagged: Array<{
+    term: string;
+    score: number;
+    baselineNeighbours: string[];
+    currentNeighbours: string[];
+  }>,
+  detectionDate: string,
+): Promise<void> {
+  const { data: lexiconRows, error } = await context.db
+    .from("grassroot_lexicon_master")
+    .select("lexicon_id, term")
+    .in("term", flagged.map((f) => f.term));
+
+  if (error) {
+    context.log(`[drift] lexicon lookup failed: ${error.message}`);
+    return;
+  }
+  if (!lexiconRows || lexiconRows.length === 0) return;
+
+  const byTerm = new Map(lexiconRows.map((row) => [row.term, row.lexicon_id]));
+
+  const evolutionRows = flagged
+    .filter((f) => byTerm.has(f.term))
+    .map((f) => ({
+      lexicon_id: byTerm.get(f.term)!,
+      previous_meaning: `Associated with: ${f.baselineNeighbours.join(", ") || "—"}`,
+      current_meaning: `Associated with: ${f.currentNeighbours.join(", ") || "—"}`,
+      semantic_shift_score: Number(f.score.toFixed(4)),
+      detection_date: detectionDate,
+      previous_collocates: f.baselineNeighbours,
+      current_collocates: f.currentNeighbours,
+    }));
+
+  if (evolutionRows.length === 0) return;
+
+  const { error: writeError } = await context.db
+    .from("lexicon_evolution_history")
+    .upsert(evolutionRows, { onConflict: "lexicon_id,detection_date" });
+
+  if (writeError) context.log(`[drift] lexicon evolution write failed: ${writeError.message}`);
+}
+
+async function raiseDriftAlerts(
+  context: PipelineContext,
+  flagged: Array<{ term: string; score: number; baselineCount: number; currentCount: number }>,
+): Promise<void> {
+  // Only alert on well-evidenced, large shifts. The dashboard lists everything
+  // above threshold; an alert is a claim on someone's attention and needs a
+  // higher bar than a table row.
+  const alertable = flagged.filter(
+    (f) => f.score >= 0.5 && f.baselineCount + f.currentCount >= 60,
+  );
+
+  if (alertable.length === 0) return;
+
+  const { error } = await context.db.from("real_time_alert").insert(
+    alertable.map((f) => ({
+      trigger_type: "semantic_drift" as const,
+      title: `"${f.term}" is being used differently`,
+      description:
+        `Context vector moved ${f.score.toFixed(2)} (cosine distance) between windows, ` +
+        `from ${f.baselineCount} to ${f.currentCount} occurrences. ` +
+        `Provisional until a researcher validates it.`,
+      severity: f.score >= 0.8 ? ("high" as const) : ("medium" as const),
+      subject_term: f.term,
+      metric_value: f.score,
+    })),
+  );
+
+  if (error) context.log(`[drift] alert write failed: ${error.message}`);
+}

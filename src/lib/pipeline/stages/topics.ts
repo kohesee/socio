@@ -12,14 +12,11 @@
  * history behind.
  */
 
-import { buildTfidf } from "@/lib/nlp/tfidf";
 import { stopwordsFor } from "@/lib/nlp/stopwords";
-import { ngrams, tokenStrings } from "@/lib/nlp/tokenize";
+import { fitTopicsInPython, type PythonTopicResponse } from "@/lib/pipeline/python";
+import { tokenStrings } from "@/lib/nlp/tokenize";
 import {
-  type TopicModel,
-  assignDocument,
-  describeTopics,
-  factorize,
+  labelTopics,
   matchToStoredTopics,
   topicCoherence,
 } from "@/lib/nlp/topics";
@@ -85,14 +82,6 @@ async function loadWindow(
 
   return documents;
 }
-
-/**
- * Minimum documents in each register before a term counts as shared vocabulary.
- *
- * One official document mentioning a word the public uses constantly is not
- * evidence the two registers share it.
- */
-const SHARED_VOCABULARY_MIN_DOCS = 3;
 
 /**
  * Fit NMF over a window's documents, on **shared vocabulary only**.
@@ -168,80 +157,76 @@ const MAX_TOPIC_RANK_FACTOR = 2;
 
 /** The previous window's model, projected into the current fit. */
 interface TopicPrior {
-  /** Topic-term matrix, rows ordered by model_row. */
-  h: Float64Array;
+  /** Topic-term matrix, rows ordered by model_row. Plain arrays: this crosses
+   *  a process boundary as JSON. */
+  h: number[][];
   /** Vocabulary the rows are indexed by. */
   terms: string[];
   /** Rows with no live topic, free for a new one to form in. */
   freeRows: boolean[];
 }
 
-function fitWindow(
+/**
+ * Fit one window, in Python.
+ *
+ * The modelling itself — TF-IDF, NMF, the temporal prior — now runs in
+ * scikit-learn and NumPy, which is both what the specification asks for and the
+ * better tool. What stays here is orchestration: loading the window, deciding
+ * the rank, and persisting what comes back.
+ *
+ * Two things moved across with it and are worth naming, because they were the
+ * hard-won parts:
+ *
+ *   · the register-restricted vocabulary, which is the fix for this project's
+ *     deepest modelling bug — fitted on everything, the model separated
+ *     documents by who wrote them rather than what they were about;
+ *
+ *   · the temporal prior, which scikit-learn has no notion of, since `NMF`
+ *     fits one matrix and has no concept of a previous one.
+ *
+ * Tokenisation for *coherence* stays in TypeScript. Coherence is judged against
+ * the full document text rather than the restricted view, and shipping the
+ * whole corpus across the process boundary twice to compute one number would
+ * cost more than the number is worth.
+ */
+async function fitWindow(
+  context: PipelineContext,
   documents: WindowDocument[],
   topicCount: number,
   prior?: TopicPrior,
-): { model: TopicModel; documentSets: Array<Set<string>>; sharedVocabulary: number } {
+): Promise<{
+  response: PythonTopicResponse;
+  documentSets: Array<Set<string>>;
+}> {
   const stopwords = stopwordsFor("register-comparison");
 
-  const tokenised = documents.map((doc) => {
-    const unigrams = tokenStrings(doc.content_text, { extraStopwords: stopwords });
-    return [...unigrams, ...ngrams(unigrams, 2)];
-  });
+  const response = await fitTopicsInPython(
+    {
+      documents: documents.map((d) => d.content_text),
+      registers: documents.map((d) => d.author_type),
+      stopWords: [...stopwords],
+      nTopics: topicCount,
+      previousH: prior ? prior.h : null,
+      previousTerms: prior ? prior.terms : null,
+      evolutionRate: prior ? EVOLUTION_RATE : 0,
+      freeRows: prior ? prior.freeRows : null,
+      // Fixed, though it matters far less than it used to: scikit-learn's
+      // NNDSVD initialisation is derived from the data's own singular vectors,
+      // so there is little left for a seed to change. The previous
+      // implementation seeded random initialisation, where the same documents
+      // under different seeds produced near-unrelated topics and a fixed seed
+      // made one arbitrary answer reproducible rather than making the fit
+      // stable.
+      randomState: 42,
+    },
+    (message) => context.log(message),
+  );
 
-  // Document frequency per register.
-  const stateDf = new Map<string, number>();
-  const grassrootsDf = new Map<string, number>();
+  const documentSets = documents.map(
+    (d) => new Set(tokenStrings(d.content_text, { extraStopwords: stopwords })),
+  );
 
-  for (let i = 0; i < documents.length; i++) {
-    const register = documents[i].author_type;
-    if (register !== "state" && register !== "grassroots") continue;
-
-    const target = register === "state" ? stateDf : grassrootsDf;
-    for (const term of new Set(tokenised[i])) {
-      target.set(term, (target.get(term) ?? 0) + 1);
-    }
-  }
-
-  const shared = new Set<string>();
-  for (const [term, count] of stateDf) {
-    if (count < SHARED_VOCABULARY_MIN_DOCS) continue;
-    if ((grassrootsDf.get(term) ?? 0) >= SHARED_VOCABULARY_MIN_DOCS) shared.add(term);
-  }
-
-  // Below this the restriction leaves too little to model.
-  const useShared = shared.size >= 40;
-  const forModelling = useShared
-    ? tokenised.map((tokens) => tokens.filter((t) => shared.has(t)))
-    : tokenised;
-
-  const tfidf = buildTfidf(forModelling, {
-    minDocumentFrequency: 2,
-    maxDocumentFrequencyRatio: 0.6,
-    maxFeatures: 8000,
-  });
-
-  const model = factorize(tfidf.rows, tfidf.terms, {
-    k: topicCount,
-    maxIterations: 200,
-    // Fixed seed: the same window must produce the same topics on every run, or
-    // topic identities churn and the timeline becomes meaningless.
-    seed: 42,
-    // The dynamic part. With a prior the fit is a time slice of one model
-    // continuing through the corpus rather than an independent snapshot; row i
-    // is the successor of the topic that holds row i, by construction.
-    previousH: prior?.h,
-    previousTerms: prior?.terms,
-    evolutionRate: prior ? EVOLUTION_RATE : 0,
-    freeRows: prior?.freeRows,
-  });
-
-  return {
-    model,
-    // Coherence is judged against the full text, not the restricted view — a
-    // topic's words either co-occur in real documents or they do not.
-    documentSets: tokenised.map((tokens) => new Set(tokens)),
-    sharedVocabulary: useShared ? shared.size : 0,
-  };
+  return { response, documentSets };
 }
 
 export async function topicStage(
@@ -303,12 +288,20 @@ export async function topicStage(
 
     const prior = buildPrior(live, effectiveRank);
 
-    const { model: fitted, documentSets, sharedVocabulary } = fitWindow(
+    const { response: fitted, documentSets } = await fitWindow(
+      context,
       documents,
       effectiveRank,
       prior.model,
     );
-    const descriptors = describeTopics(fitted);
+
+    const sharedVocabulary = fitted.registerRestricted ? fitted.sharedVocabulary : 0;
+
+    // Labels are still derived here. Python returns the topic-term
+    // distributions; turning them into a readable name is a presentation
+    // decision that belongs with the rest of the presentation logic, and
+    // disambiguating against sibling topics needs the whole set at once.
+    const descriptors = labelTopics(fitted.topics);
 
     // -- Topic identity ---------------------------------------------------
     //
@@ -387,7 +380,7 @@ export async function topicStage(
     const assignments: Array<{ contentId: string; topicIndex: number; confidence: number }> = [];
 
     for (let d = 0; d < documents.length; d++) {
-      const { topicIndex, confidence } = assignDocument(fitted, d);
+      const { topicIndex, confidence } = fitted.assignments[d] ?? { topicIndex: 0, confidence: 0 };
       assignments.push({ contentId: documents[d].content_id, topicIndex, confidence });
 
       const tally = tallies[topicIndex];
@@ -547,7 +540,7 @@ export async function topicStage(
 /** Raise an alert for any topic whose frequency more than doubled. */
 async function raiseTopicAlerts(
   context: PipelineContext,
-  descriptors: ReturnType<typeof describeTopics>,
+  descriptors: ReturnType<typeof labelTopics>,
   timelineRows: Array<{ topic_id: string; growth_rate: number; frequency: number }>,
   idToIndex: Map<string, number>,
 ): Promise<void> {
@@ -726,16 +719,19 @@ function buildPrior(
   }
   if (vocabulary.length === 0) return { topicIdByRow };
 
-  const h = new Float64Array(topicCount * vocabulary.length);
+  // Row-major nested arrays rather than a flat typed array: this is serialised
+  // to JSON for the Python process, and a Float64Array does not survive that.
+  const h: number[][] = Array.from({ length: topicCount }, () =>
+    new Array<number>(vocabulary.length).fill(0),
+  );
   const freeRows = new Array<boolean>(topicCount).fill(true);
 
   for (const topic of liveTopics) {
     if (topic.model_row >= topicCount) continue;
-    const offset = topic.model_row * vocabulary.length;
     for (const { term, weight } of topic.top_terms ?? []) {
       const column = columnOf.get(term);
       if (column === undefined) continue;
-      h[offset + column] = weight;
+      h[topic.model_row][column] = weight;
     }
     freeRows[topic.model_row] = false;
   }

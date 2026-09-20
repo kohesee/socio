@@ -488,6 +488,32 @@ export function describeTopics(
  * not already in it, which keeps the label descriptive rather than appending a
  * meaningless counter.
  */
+/**
+ * Turn the Python model's topic-term distributions into labelled descriptors.
+ *
+ * The factorisation itself moved to scikit-learn, but naming a topic did not.
+ * A label is a presentation decision — which two terms read as a subject, and
+ * how to tell two topics apart when their leading terms collide — and it needs
+ * the whole set at once to disambiguate, so it stays next to the rest of the
+ * presentation logic rather than crossing the process boundary.
+ */
+export function labelTopics(
+  topics: Array<{
+    index: number;
+    topTerms: Array<{ term: string; weight: number }>;
+    mass: number;
+  }>,
+): TopicDescriptor[] {
+  return disambiguateLabels(
+    topics.map((topic) => ({
+      index: topic.index,
+      topTerms: topic.topTerms,
+      label: buildLabel(topic.topTerms),
+      mass: topic.mass,
+    })),
+  );
+}
+
 function disambiguateLabels(descriptors: TopicDescriptor[]): TopicDescriptor[] {
   const seen = new Set<string>();
 

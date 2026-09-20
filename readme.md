@@ -19,6 +19,23 @@ It answers three questions continuously:
 
 ---
 
+## The AI pipeline runs in Python
+
+The modelling layer is Python, as the specification asks: scikit-learn for
+TF-IDF and NMF, NumPy for the temporal prior that makes the topic model
+dynamic. The web application and the pipeline orchestration stay TypeScript,
+and the worker calls Python per window over stdin/stdout — no service to start,
+no port to open.
+
+```bash
+pip install -r pipeline/requirements.txt
+python pipeline/tests/test_dtm.py     # 8 checks, including agreement with sklearn
+```
+
+If the interpreter is not on PATH under `python` or `python3`, set `PYTHON_BIN`.
+The topics stage fails with a message naming the fix rather than silently
+producing nothing.
+
 ## Quick start
 
 ```bash

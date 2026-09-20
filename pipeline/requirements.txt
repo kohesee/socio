@@ -1,0 +1,10 @@
+# AI pipeline dependencies.
+#
+# The specification names Python, pandas and scikit-learn-class modelling for
+# this layer. Versions are floors, not pins: these are stable APIs and pinning
+# them exactly would make the project fail to install on a machine that already
+# has a newer scikit-learn, which is the common case in a lab.
+numpy>=1.26
+scipy>=1.11
+pandas>=2.0
+scikit-learn>=1.4

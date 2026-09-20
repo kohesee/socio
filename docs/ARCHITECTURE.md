@@ -15,7 +15,7 @@ implemented differently, and those are the substantive decisions in this project
 | Data Collection | APIs, Kafka | Bright Data Scraper API + Web Unlocker | yes |
 | Streaming | Apache Kafka | Kafka **and** a Postgres queue, behind one `StreamBus` interface | yes |
 | NLP Processing | Transformers | Rule-based lexicon + statistical methods | **differs** |
-| Topic Intelligence | Dynamic Topic Modelling | Sliding-window NMF on shared vocabulary, matched across windows | yes |
+| Topic Intelligence | Dynamic Topic Modelling | **Python** — scikit-learn NMF with a NumPy temporal prior, over sliding windows on shared vocabulary | yes |
 | Sentiment | NLP models | VADER-style rule scorer | **differs** |
 | Semantic | Embeddings | PPMI–SVD with Procrustes alignment | yes |
 | Knowledge Graph | Neo4j | Postgres + recursive CTE | **differs** |

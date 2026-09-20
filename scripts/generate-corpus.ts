@@ -124,93 +124,120 @@ function timestampIn(index: number): string {
  */
 const SUBJECTS = {
   water: {
-    state: [
-      "water supply", "pipeline network", "treatment plant", "reservoir capacity",
-      "distribution mains", "pumping station", "water quality", "catchment area",
-      "desilting works", "storage augmentation", "metering programme",
+    // Nouns both registers use. These carry the topic signal, and their being
+    // shared is what lets the topic model group by subject rather than by who
+    // is speaking.
+    core: [
+      "water", "supply", "connection", "pressure", "tank", "pipeline",
+      "household", "area", "line", "storage",
     ],
-    grassroots: [
-      "water", "tap", "tanker", "supply", "borewell", "pressure", "storage",
-      "bucket", "motor", "overhead tank", "connection",
+    // Institutional framing around the shared nouns.
+    stateOnly: [
+      "augmentation", "commissioned", "distribution", "treatment", "capacity",
+      "chlorination", "catchment", "metering", "desilting", "sanctioned outlay",
     ],
-    verbs: ["restored", "expanded", "commissioned", "upgraded", "sanctioned", "augmented", "chlorinated"],
+    // Experiential framing around the same shared nouns.
+    publicOnly: [
+      "tanker", "borewell", "bucket", "motor", "tap", "empty", "dry",
+      "queue", "overnight", "weekly bill",
+    ],
+    verbs: ["restored", "expanded", "commissioned", "upgraded", "sanctioned", "augmented"],
     complaints: [
-      "no water for days", "tanker never arrived", "supply cut without notice",
-      "water smells odd", "pressure is gone by morning", "motor runs dry every evening",
-      "borewell has gone deeper again", "paying for tankers every week",
-      "overhead tank stays empty", "they promised a connection last year",
+      "no water for three days", "the tanker never arrived", "supply was cut without notice",
+      "pressure is gone by morning", "the motor runs dry every evening",
+      "the borewell has gone deeper again", "we are paying for tankers every week",
+      "the tank stays empty", "they promised a connection last year",
+      "the line has been dry since Tuesday",
     ],
   },
   roads: {
-    state: [
-      "road network", "highway corridor", "gateway", "toll plaza", "bypass project",
-      "carriageway", "junction improvement", "median works", "footpath construction",
-      "drainage alignment", "resurfacing contract",
+    core: [
+      "road", "junction", "footpath", "traffic", "crossing", "stretch",
+      "corridor", "gateway", "lane", "drainage",
     ],
-    grassroots: [
-      "road", "potholes", "traffic", "bus", "commute", "footpath", "crossing",
-      "signal", "dust", "detour", "auto",
+    stateOnly: [
+      "carriageway", "realignment", "resurfacing", "tendered", "median works",
+      "toll plaza", "bypass project", "widening", "alignment", "approved works",
     ],
-    verbs: ["widened", "resurfaced", "inaugurated", "approved", "tendered", "realigned", "strengthened"],
+    publicOnly: [
+      "potholes", "dust", "detour", "bus", "auto", "commute", "streetlights",
+      "diversion", "jam", "broken",
+    ],
+    verbs: ["widened", "resurfaced", "inaugurated", "approved", "tendered", "strengthened"],
     complaints: [
-      "road is broken again", "two hour commute now", "no streetlights on the stretch",
-      "buses skip our stop", "potholes after every rain", "dust everywhere since the digging started",
+      "the road is broken again", "it is a two hour commute now",
+      "there are no streetlights on the stretch", "buses skip our stop",
+      "potholes appear after every rain", "there is dust everywhere since the digging started",
       "crossing the junction is dangerous", "the detour adds forty minutes",
-      "autos refuse to come this side", "footpath is completely gone",
+      "autos refuse to come this side", "the footpath is completely gone",
     ],
   },
   digital: {
-    state: [
-      "digital services", "online portal", "authentication layer", "service delivery",
-      "unified platform", "grievance module", "application workflow", "verification process",
-      "document upload", "interoperability standard", "helpdesk integration",
+    core: [
+      "portal", "application", "form", "login", "document", "service",
+      "gateway", "account", "submission", "helpline",
     ],
-    grassroots: [
-      "portal", "app", "otp", "login", "website", "form", "upload", "password",
-      "helpline", "screenshot", "receipt",
+    stateOnly: [
+      "authentication layer", "interoperability", "grievance module", "workflow",
+      "verification", "digitised", "unified platform", "integration", "rollout", "onboarding",
     ],
-    verbs: ["launched", "integrated", "digitised", "streamlined", "rolled out", "migrated", "simplified"],
+    publicOnly: [
+      "otp", "crashes", "screenshot", "password", "receipt", "timeout",
+      "error", "loops", "stuck", "hangs",
+    ],
+    verbs: ["launched", "integrated", "digitised", "streamlined", "rolled out", "migrated"],
     complaints: [
-      "portal is down again", "otp never arrives", "app crashes on submit",
-      "site logs me out", "no way to correct the form", "upload fails every single time",
-      "helpline just disconnects", "the receipt number does not work",
-      "password reset loops forever", "it says application not found",
+      "the portal is down again", "the otp never arrives", "the app crashes on submit",
+      "the site logs me out", "there is no way to correct the form",
+      "the upload fails every single time", "the helpline just disconnects",
+      "the receipt number does not work", "password reset loops forever",
+      "it says application not found",
     ],
   },
   employment: {
-    state: [
-      "skill development", "employment generation", "training programme", "placement drive",
-      "workforce readiness", "apprenticeship scheme", "livelihood mission", "wage disbursal",
-      "muster roll", "vocational centre", "employer linkage",
+    core: [
+      "wages", "work", "job", "payment", "training", "site", "contract",
+      "attendance", "muster", "placement",
     ],
-    grassroots: [
-      "job", "wages", "work", "salary", "contract", "muster", "supervisor",
-      "payment", "attendance", "site", "overtime",
+    stateOnly: [
+      "livelihood mission", "apprenticeship", "skill development", "disbursal",
+      "workforce readiness", "employer linkage", "vocational centre", "onboarded",
+      "facilitated", "generation",
     ],
-    verbs: ["created", "facilitated", "supported", "enabled", "expanded", "disbursed", "onboarded"],
+    publicOnly: [
+      "supervisor", "overtime", "late", "pending", "deducted", "cash",
+      "middleman", "unpaid", "shifts", "hours",
+    ],
+    verbs: ["created", "facilitated", "supported", "enabled", "expanded", "disbursed"],
     complaints: [
-      "still waiting for wages", "contract ended without notice", "training led nowhere",
-      "no jobs after the drive", "pay is three months late", "muster roll shows fewer days",
-      "supervisor says the funds have not come", "attendance was marked wrong",
+      "we are still waiting for wages", "the contract ended without notice",
+      "the training led nowhere", "there were no jobs after the drive",
+      "pay is three months late", "the muster roll shows fewer days",
+      "the supervisor says the funds have not come", "attendance was marked wrong",
       "overtime never gets counted", "they took our documents and went quiet",
     ],
   },
   housing: {
-    state: [
-      "housing scheme", "beneficiary allocation", "urban development", "sanction order",
-      "dwelling units", "possession letter", "eligibility criteria", "survey listing",
-      "tenement block", "layout approval", "occupancy certificate",
+    core: [
+      "housing", "list", "allotment", "papers", "survey", "possession",
+      "unit", "application", "eligibility", "block",
     ],
-    grassroots: [
-      "house", "rent", "allotment", "list", "papers", "deposit", "landlord",
-      "survey", "possession", "keys", "eviction",
+    stateOnly: [
+      "beneficiary allocation", "sanction order", "dwelling units", "layout approval",
+      "occupancy certificate", "tenement", "regularised", "urban development",
+      "handed over", "criteria",
     ],
-    verbs: ["allotted", "disbursed", "handed over", "sanctioned", "completed", "regularised", "surveyed"],
+    publicOnly: [
+      "rent", "landlord", "deposit", "keys", "eviction", "missing", "rejected",
+      "waiting", "office", "queue",
+    ],
+    verbs: ["allotted", "disbursed", "handed over", "sanctioned", "completed", "surveyed"],
     complaints: [
-      "name missing from the list", "papers rejected twice", "allotment stuck for months",
-      "rent keeps rising", "no response at the office", "the survey team never came back",
-      "still no possession after two years", "deposit is gone and nobody answers",
-      "landlord raised it again this month", "they say the file is with someone else",
+      "my name is missing from the list", "the papers were rejected twice",
+      "the allotment has been stuck for months", "rent keeps rising",
+      "there is no response at the office", "the survey team never came back",
+      "still no possession after two years", "the deposit is gone and nobody answers",
+      "the landlord raised it again this month", "they say the file is with someone else",
     ],
   },
 } as const;
@@ -225,30 +252,50 @@ const SUBJECT_KEYS = Object.keys(SUBJECTS) as SubjectKey[];
  * largely a measurement of the distance between this list and the next one.
  */
 const STATE_FRAMING = [
-  "The Ministry has taken significant steps towards",
+  "The Ministry has taken significant steps on",
   "Under the guidance of the competent authority, progress continues on",
-  "A comprehensive review was undertaken regarding",
+  "A comprehensive review was undertaken of",
   "The Department reaffirms its commitment to",
   "Substantial improvements have been recorded in",
   "In accordance with the prescribed framework, work has advanced on",
   "The initiative has delivered measurable outcomes in",
+  "Field verification has been completed for",
+  "A revised schedule has been issued for",
+  "Additional resources have been allocated to",
 ];
 
+/** Closers, also subject-bearing for the reason given above STATE_METRICS. */
 const STATE_CLOSERS = [
-  "Citizens are encouraged to avail themselves of these facilities.",
-  "The programme will be extended to additional districts in due course.",
-  "Beneficiaries may approach the designated office for assistance.",
-  "Further announcements will follow in the coming weeks.",
-  "The department remains committed to transparent and efficient delivery.",
-  "Grievances may be registered through the official portal.",
+  "Citizens may avail themselves of the {noun} facilities now available.",
+  "The {noun} programme will extend to additional districts in due course.",
+  "Beneficiaries may approach the designated office regarding {noun}.",
+  "Further {noun} announcements will follow in the coming weeks.",
+  "The department remains committed to efficient {noun} delivery.",
+  "{noun} grievances may be registered through the official portal.",
 ];
 
+/**
+ * Progress claims, each carrying the subject noun.
+ *
+ * The earlier version of this list was subject-independent — "over eighty
+ * percent of targets have been achieved" appeared in every official document
+ * about every subject. Because it was the highest-frequency text in the state
+ * register, NMF found it before it found anything about water or roads, and
+ * four of the top topics came out as fragments of this boilerplate with 134
+ * official documents and zero public ones.
+ *
+ * Every template now has a {noun} slot filled from the subject's shared
+ * vocabulary, so official text is *about* something and the topic model groups
+ * by subject rather than by register.
+ */
 const STATE_METRICS = [
-  "coverage has increased substantially",
-  "over eighty percent of targets have been achieved",
-  "implementation is proceeding as scheduled",
-  "the sanctioned outlay has been fully utilised",
-  "district level monitoring has been strengthened",
+  "{noun} coverage has increased substantially",
+  "over eighty percent of {noun} targets have been achieved",
+  "{noun} implementation is proceeding as scheduled",
+  "the outlay sanctioned for {noun} has been fully utilised",
+  "district level {noun} monitoring has been strengthened",
+  "{noun} complaints have fallen against the previous quarter",
+  "the {noun} backlog has been cleared in most wards",
 ];
 
 /**
@@ -406,21 +453,25 @@ function stateDocument(week: number, subject: SubjectKey): CorpusRecord {
   const sentences: string[] = [];
 
   const department = pick(DEPARTMENTS);
+  // Shared core noun plus institutional framing: the noun carries the subject,
+  // the framing carries the register.
   sentences.push(
-    `${pick(STATE_FRAMING)} ${pick(data.state)}. ` +
-      `The ${department} has ${pick(data.verbs)} the relevant works across the region.`,
+    `${pick(STATE_FRAMING)} ${pick(data.core)} ${pick(data.stateOnly)}. ` +
+      `The ${department} has ${pick(data.verbs)} the ${pick(data.core)} works across the region.`,
   );
-  sentences.push(`Officials noted that ${pick(STATE_METRICS)}.`);
+  sentences.push(
+    `Officials noted that ${pick(STATE_METRICS).replace("{noun}", pick(data.core))}.`,
+  );
 
   // Bridge: officials occasionally use the public's plain vocabulary.
   if (chance(0.3)) {
-    sentences.push(pick(OFFICIAL_SPEAKING_PLAINLY).replace("{plain}", pick(data.grassroots)));
+    sentences.push(pick(OFFICIAL_SPEAKING_PLAINLY).replace("{plain}", pick(data.core)));
   }
 
   if (chance(0.5)) {
     sentences.push(
-      `The ${pick(data.state)} programme was reviewed at the district level, ` +
-        `where ${pick(STATE_METRICS)}.`,
+      `The ${pick(data.core)} programme was reviewed at the district level, ` +
+        `where ${pick(STATE_METRICS).replace("{noun}", pick(data.core))}.`,
     );
   }
 
@@ -437,7 +488,9 @@ function stateDocument(week: number, subject: SubjectKey): CorpusRecord {
     sentences.push(pick(QUEUE_FATIGUE_STATE));
   }
 
-  if (chance(0.6)) sentences.push(pick(STATE_CLOSERS));
+  if (chance(0.6)) {
+    sentences.push(capitalise(pick(STATE_CLOSERS).replace("{noun}", pick(data.core))));
+  }
 
   return {
     text: sentences.join(" "),
@@ -480,7 +533,7 @@ function grassrootsDocument(week: number, subject: SubjectKey): CorpusRecord {
   }
 
   if (chance(0.75)) {
-    const terms = pickMany(data.grassroots, 2);
+    const terms = pickMany(data.core, 2);
     sentences.push(
       pick(GRASSROOTS_BODIES)
         .replace("{a}", terms[0])
@@ -499,7 +552,7 @@ function grassrootsDocument(week: number, subject: SubjectKey): CorpusRecord {
   if (chance(0.35)) {
     sentences.push(
       pick(PUBLIC_QUOTING_OFFICIAL)
-        .replace("{official}", pick(data.state))
+        .replace("{official}", pick(data.core))
         .replace("{verb}", pick(data.verbs)),
     );
   }
@@ -534,12 +587,12 @@ function pressDocument(week: number, subject: SubjectKey): CorpusRecord {
   const sentences: string[] = [];
 
   sentences.push(
-    `${pick(PRESS_OPENERS)} ${pick(data.state)} work has been ${pick(data.verbs)} ` +
-      `in several areas of the district.`,
+    `${pick(PRESS_OPENERS)} ${pick(data.core)} ${pick(data.stateOnly)} has been ` +
+      `${pick(data.verbs)} in several areas of the district.`,
   );
   sentences.push(
-    `Residents interviewed for this report described the ${pick(data.grassroots)} ` +
-      `situation differently, saying ${pick(data.complaints)}.`,
+    `Residents interviewed for this report described the same ${pick(data.core)} ` +
+      `differently, saying ${pick(data.complaints)}.`,
   );
 
   // Press is where the two senses of "gateway" briefly coexist, which is

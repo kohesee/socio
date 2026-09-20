@@ -45,9 +45,19 @@ const ROUTES: RouteCheck[] = [
     expect: ["Live Digital Ethnography", "Topic evolution", "Ethical controls", "Narrative gap"],
   },
   { path: "/streams", expect: ["Live Streams", "Stage log"] },
-  { path: "/topics", expect: ["Topic Evolution"] },
+  { path: "/topics", expect: ["Topic Evolution", "How to read it"] },
   { path: "/drift", expect: ["Semantic Drift"] },
-  { path: "/narrative-gap", expect: ["State vs Grassroots"] },
+  {
+    path: "/narrative-gap",
+    expect: [
+      "State vs Grassroots",
+      // The per-subject comparison is the page's headline panel; its absence
+      // would mean the align stage produced nothing and the page silently fell
+      // back to the coarse global rankings.
+      "How each side describes the same subject",
+      "Officials say",
+    ],
+  },
   { path: "/audit", expect: ["Research Audit"] },
   { path: "/search?q=water", expect: ["water"] },
 ];

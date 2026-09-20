@@ -130,6 +130,44 @@ npm run corpus
 
 ---
 
+## Running on Kafka (optional)
+
+The pipeline uses a Postgres-backed queue by default. To run it on a real broker:
+
+```bash
+npm run kafka:up
+```
+
+Starts a single-node Kafka in KRaft mode on `localhost:9092`, plus a web UI on
+<http://localhost:8080> for inspecting topics, consumer lag and the dead-letter
+queue.
+
+```bash
+KAFKA_BROKERS=localhost:9092 npm run worker -- --bootstrap
+```
+
+The worker's opening line reports which driver it selected. Topics are created
+automatically.
+
+Verify the driver independently of the pipeline:
+
+```bash
+npm run test:kafka
+```
+
+This publishes to a throwaway topic and asserts the parts that are easy to get
+silently wrong: offsets committing across a gap, a nacked message reappearing
+with its attempt count incremented, and a twice-failed message reaching the
+dead-letter topic instead of cycling forever.
+
+```bash
+npm run kafka:down
+```
+
+For a hosted broker, set `KAFKA_SSL=true` and the `KAFKA_SASL_*` variables.
+
+---
+
 ## Hosted Supabase
 
 ### 1 · Link the project
@@ -233,6 +271,11 @@ helper function — see `current_researcher_institution()` in migration 13.
 A server component threw and Next fell back to client rendering. Check the dev
 server's console; the error is logged there. `npm run smoke` detects this, because
 it asserts against the server-rendered DOM rather than the whole response.
+
+**Kafka: "This server does not host this topic-partition"**
+The broker is up but the topic does not exist yet. The driver provisions topics
+on first publish and first subscribe; if this persists, check the broker is
+reachable at the address in `KAFKA_BROKERS`.
 
 **Pipeline stages report "skipped"**
 Usually correct behaviour, not a fault. Stages decline to compute on insufficient

@@ -56,10 +56,11 @@ the genuine pipeline — over invented text.
 | Layer | Implementation |
 | --- | --- |
 | Collection | Bright Data Scraper API + Web Unlocker, with a simulation fallback |
-| Streaming | Postgres-backed queue with claim-lease-ack semantics (Kafka-shaped) |
+| Streaming | **Apache Kafka**, or a Postgres queue — one interface, pick by env var |
 | NLP | Tokenisation, TF-IDF, rule-based sentiment, gazetteer entity extraction |
-| Topics | Non-negative matrix factorisation per window, matched across windows |
+| Topics | NMF over **sliding windows**, fitted on shared vocabulary, matched across windows |
 | Semantic shift | PPMI co-occurrence → truncated SVD → orthogonal Procrustes → local neighbourhood measure |
+| Register comparison | Per-topic log-odds between official and public vocabulary |
 | Knowledge graph | Postgres with a recursive-CTE traversal function |
 | Storage | Supabase Postgres, all 20 tables from the specification, pgvector, RLS |
 | Dashboard | Next.js 16 App Router, server components, inline-SVG charts |
@@ -83,6 +84,8 @@ The reasoning behind that is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `npm run worker -- --once` | One tick |
 | `npm run worker -- --bootstrap` | Drain the backlog, then replay every window |
 | `npm run worker -- --only collect,nlp` | Run selected stages |
+| `npm run kafka:up` / `kafka:down` | Local Kafka broker + web UI on :8080 |
+| `npm run test:kafka` | Integration-test the Kafka driver (publish, ack, retry, DLQ) |
 | `npm run corpus` | Regenerate the simulation corpus |
 | `npm run diagnose -- gateway` | Full drift ranking + a term's neighbours per window |
 | `npm run smoke` | Sign in and assert every route renders |
@@ -92,11 +95,16 @@ The reasoning behind that is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## The pipeline
 
-Six stages, run in order each tick:
+Seven stages, run in order each tick:
 
 ```
-collect → nlp → topics → lexicon → drift → metrics
+collect → nlp → topics → lexicon → drift → align → metrics
 ```
+
+Windows are **sliding**: a 7-day span advancing every 2 days, so a 10-week
+corpus produces ~35 observations rather than 10. The trade-off is that
+consecutive windows share most of their documents and are therefore
+autocorrelated — noted wherever it matters.
 
 - **collect** — walks source configurations that are due, pulls records through
   Bright Data (or the bundled corpus), normalises them and writes to the corpus.
@@ -111,6 +119,9 @@ collect → nlp → topics → lexicon → drift → metrics
   official communication.
 - **drift** — embeds two consecutive windows, aligns them, and reports terms
   whose neighbours changed. The most expensive stage and the most guarded.
+- **align** — per topic, the vocabulary each register uses more than the other.
+  This is the comparison that reads across a row: both columns describe the
+  same subject.
 - **metrics** — daily narrative gap, per-register sentiment and lexical
   diversity, topic emergence rate; recomputes graph centrality.
 
@@ -152,6 +163,37 @@ current neighbours:   portal, tokens, layer, login, database
 
 ---
 
+## Running on Kafka
+
+The stream bus has two drivers behind one interface. Postgres is the default;
+set `KAFKA_BROKERS` and the pipeline uses Kafka instead, with no code change.
+
+```bash
+npm run kafka:up
+```
+
+```bash
+KAFKA_BROKERS=localhost:9092 npm run worker -- --bootstrap
+```
+
+Topics (`parsed.content`, plus `.retry` and `.dlq` companions) are provisioned
+automatically. Consumer lag and the dead-letter queue are visible at
+<http://localhost:8080>.
+
+The driver maps a queue contract onto a log honestly rather than pretending
+Kafka is a queue: offsets are committed only across a gap-free prefix of acked
+messages, and a failed message is republished to a retry topic with an
+incremented attempt header so a poison message cannot block its partition. Past
+the attempt budget it goes to the dead-letter topic. `npm run test:kafka`
+exercises all of that against a real broker.
+
+**Which to use.** Postgres lets a document be written to the corpus and enqueued
+in one transaction, which no external broker can offer, and is the better choice
+for a single worker. Kafka buys independent consumer groups, replay from an
+arbitrary offset, and horizontal scale across partitions.
+
+---
+
 ## Going live with Bright Data
 
 Simulation mode ends the moment `BRIGHTDATA_API_KEY` is set. See
@@ -174,11 +216,23 @@ somebody's real site.
 
 Worth reading before presenting any of this as a finding.
 
-**The simulated corpus produces an unrealistically high narrative gap.** Around
-0.89, where a real corpus would be far lower. The two registers in the synthetic
-text are generated from largely separate vocabulary pools, so they genuinely
-share fewer words than real institutions and publics do. The metric is behaving
-correctly; the fixture is extreme.
+**The simulated corpus still produces a high narrative gap**, around 0.85 where a
+real corpus would be lower. Template-generated registers share less surface text
+than real ones do. The metric is behaving correctly; the fixture is extreme.
+
+**Topics are fitted on shared vocabulary, deliberately.** Without that
+restriction NMF finds the register split before it finds any subject — measured
+on this corpus, unrestricted topics came out as "sanctioned outlay · utilised"
+holding 134 official documents and zero public ones. Restricting the
+factorisation to words both registers use removes the register signal and leaves
+the subject signal. The excluded vocabulary is not lost; it is exactly what the
+align stage reports per topic.
+
+**Word-level register alignment was built and rejected.** Pairing each official
+term with its nearest public neighbour in a shared embedding space produced
+"difficulties" ↔ "alone" and "programme" ↔ "notice" — best similarity 0.178
+against a median of 0.054. The comparison now sits at topic level, where the
+claim ("these describe the same subject") is one the data supports.
 
 **Sentiment measures register, not feeling.** Official communication is written
 to sound positive, so state text reliably scores higher than public text about

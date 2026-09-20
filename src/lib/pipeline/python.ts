@@ -184,3 +184,45 @@ export async function fitTopicsInPython(
 export async function extractPhrases(request: PhraseRequest): Promise<PhraseResponse> {
   return post<PhraseResponse>("/extract_phrases", request);
 }
+
+export interface DriftRequest {
+  /** Tokenised sentences, baseline window. */
+  baseline: string[][];
+  current: string[][];
+  minOccurrences?: number;
+  minFrequency?: number;
+  dimensions?: number;
+  randomState?: number;
+}
+
+export interface DriftMeasurement {
+  term: string;
+  score: number;
+  globalScore: number;
+  baselineCount: number;
+  currentCount: number;
+  baselineNeighbours: string[];
+  currentNeighbours: string[];
+}
+
+export interface DriftResponse {
+  ok: true;
+  measurements: DriftMeasurement[];
+  /** Vectors for the top-scoring terms, keyed by term, for embedding_store. */
+  vectors: { baseline: Record<string, number[]>; current: Record<string, number[]> };
+  baselineTerms: number;
+  currentTerms: number;
+  sharedTerms: number;
+  elapsedSeconds: number;
+}
+
+/**
+ * Detect semantic shift between two windows.
+ *
+ * The service refuses rather than guesses when the windows share too little
+ * vocabulary to fit a rotation, and that refusal arrives here as a thrown error
+ * carrying the reason — which the stage reports as a skip, not a failure.
+ */
+export async function detectDriftInPython(request: DriftRequest): Promise<DriftResponse> {
+  return post<DriftResponse>("/detect_drift", request);
+}

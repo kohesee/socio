@@ -22,6 +22,7 @@ Endpoints
 GET  /health            readiness, including whether the models are resident
 POST /fit_topics        dynamic topic model for one window
 POST /extract_phrases   noun-phrase concepts by POS tagging
+POST /detect_drift      diachronic semantic shift between two windows
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ import numpy as np
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
 
-from . import dtm
+from . import drift, dtm
 from .entities import extract_phrases
 from .vectorise import vectorise
 
@@ -174,5 +175,93 @@ def extract(request: PhraseRequest) -> dict:
             for p in phrases
         ],
         "documents": len(request.documents),
+        "elapsedSeconds": round(time.perf_counter() - started, 4),
+    }
+
+
+class DriftRequest(BaseModel):
+    """Two windows of tokenised sentences, baseline first."""
+
+    baseline: list[list[str]]
+    current: list[list[str]]
+    minOccurrences: int = 10
+    #: Embedding vocabulary is deliberately wider than the reporting threshold:
+    #: Procrustes is fitted on shared terms, so a narrow vocabulary means a
+    #: rotation estimated from too few anchors — which manufactures drift rather
+    #: than measuring it.
+    minFrequency: int = 5
+    dimensions: int = 256
+    randomState: int = 42
+    #: Vectors are returned for this many top-scoring terms, so the caller can
+    #: persist them to embedding_store. All of them would be a few hundred
+    #: kilobytes of JSON per window for rows nothing reads.
+    vectorsFor: int = 60
+
+
+@app.post("/detect_drift")
+def detect_drift(request: DriftRequest) -> dict:
+    """Embed both windows, align them, and score how far each word moved."""
+    if not request.baseline or not request.current:
+        return {"ok": False, "error": "both windows need sentences"}
+
+    started = time.perf_counter()
+
+    base = drift.embed_window(
+        request.baseline,
+        dimensions=request.dimensions,
+        min_frequency=request.minFrequency,
+        random_state=request.randomState,
+    )
+    current = drift.embed_window(
+        request.current,
+        dimensions=request.dimensions,
+        min_frequency=request.minFrequency,
+        random_state=request.randomState,
+    )
+
+    if not base.terms or not current.terms:
+        return {"ok": False, "error": "no terms met the minimum occurrence threshold in one window"}
+
+    shared = sum(1 for t in current.terms if t in base.index)
+    if shared < 10:
+        # A refusal, not a failure. Unaligned scores would measure the SVD's
+        # arbitrary basis rather than the language.
+        return {
+            "ok": False,
+            "error": f"the windows share only {shared} terms — too few to fit a rotation",
+        }
+
+    aligned = drift.align(base, current)
+    measurements = drift.measure(base, aligned, min_occurrences=request.minOccurrences)
+
+    return {
+        "ok": True,
+        "measurements": [
+            {
+                "term": m.term,
+                "score": m.score,
+                "globalScore": m.global_score,
+                "baselineCount": m.baseline_count,
+                "currentCount": m.current_count,
+                "baselineNeighbours": m.baseline_neighbours,
+                "currentNeighbours": m.current_neighbours,
+            }
+            for m in measurements
+        ],
+        "vectors": {
+            "baseline": {
+                m.term: base.vectors[base.index[m.term]].tolist()
+                for m in measurements[: request.vectorsFor]
+                if m.term in base.index
+            },
+            "current": {
+                m.term: aligned.vectors[aligned.index[m.term]].tolist()
+                for m in measurements[: request.vectorsFor]
+                if m.term in aligned.index
+            },
+        },
+        "baselineTerms": len(base.terms),
+        "currentTerms": len(current.terms),
+        "sharedTerms": shared,
         "elapsedSeconds": round(time.perf_counter() - started, 4),
     }

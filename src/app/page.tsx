@@ -23,7 +23,6 @@ import {
   getAlerts,
   getAnalyticsSeries,
   getDashboardKpi,
-  getSpecKpi,
   getHypotheses,
   getKnowledgeGraph,
   getLiveStream,
@@ -33,7 +32,6 @@ import {
 import { isSimulationMode } from "@/lib/auth";
 import type { DashboardKpi } from "@/lib/supabase/types";
 import { PageExplainer } from "@/components/ui/Explainer";
-import { SpecKpiStrip } from "@/components/SpecKpiStrip";
 
 export const metadata = { title: "Dashboard" };
 
@@ -49,10 +47,9 @@ const METRICS = {
 } as const;
 
 export default async function DashboardPage() {
-  const [kpi, specKpi, topics, drift, graph, streams, alerts, adopted, series, hypotheses] =
+  const [kpi, topics, drift, graph, streams, alerts, adopted, series, hypotheses] =
     await Promise.all([
       getDashboardKpi(),
-      getSpecKpi(),
       getTopicEvolution(),
       getSemanticDrift(8),
       getKnowledgeGraph(200),
@@ -123,17 +120,7 @@ export default async function DashboardPage() {
         }
       />
 
-      {/* ── Expected outcomes ─────────────────────────────────── */}
-      {/* The specification's five KPIs lead, above the operational counters.
-          The brief asks to be shown whether the platform achieved what it was
-          built for; how many sources are connected is a different question and
-          a smaller one. */}
-      <div className="mb-5">
-        <SpecKpiStrip kpi={specKpi} />
-      </div>
-
       {/* ── Pipeline health ──────────────────────────────────────────────────── */}
-      <p className="eyebrow mb-2">Pipeline health</p>
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
         <KpiCard
           label="Live sources"

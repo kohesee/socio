@@ -31,6 +31,15 @@ interface AuditEntry {
 
 export default async function AuditPage() {
   const supabase = await createClient();
+
+  // Confirmed against rejected, over the shifts anyone actually adjudicated.
+  const { data: reviewCounts } = await supabase
+    .from("semantic_shift_analysis")
+    .select("review_outcome")
+    .not("review_outcome", "is", null);
+
+  const confirmed = (reviewCounts ?? []).filter((r) => r.review_outcome === "confirmed").length;
+  const reviewed = (reviewCounts ?? []).length;
   const user = await getCurrentUser();
 
   const [modelsResult, researchersResult, auditResult, validatedResult, runsResult] =
@@ -177,7 +186,16 @@ export default async function AuditPage() {
         <Card span={7} className="lg:col-span-7">
           <CardHeader
             title="Validated findings"
-            hint="Semantic shifts a researcher has read the evidence for and confirmed"
+            // How often the detector is right, shown where reviewing happens
+            // rather than as a figure on the dashboard. It is a fact about this
+            // review queue — useful to whoever is working it, meaningless to
+            // anyone else — and it only says anything once enough findings have
+            // been adjudicated to divide by.
+            hint={
+              reviewed >= 10
+                ? `${confirmed} of ${reviewed} reviewed shifts held up — ${Math.round((confirmed / reviewed) * 100)}% of what the detector flagged`
+                : "Semantic shifts a researcher has read the evidence for and confirmed"
+            }
           />
           <CardBody flush>
             {validated.length > 0 ? (

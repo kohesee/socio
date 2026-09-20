@@ -13,15 +13,10 @@
  * human has to read the documents and say so.
  */
 
-import {
-  type WindowEmbedding,
-  alignEmbeddings,
-  embedWindow,
-  measureDrift,
-  toVectorLiteral,
-} from "@/lib/nlp/embeddings";
 import { sentences, tokenStrings } from "@/lib/nlp/tokenize";
 import { stopwordsFor } from "@/lib/nlp/stopwords";
+import { EMBEDDING_DIM } from "@/lib/nlp/embeddings";
+import { detectDriftInPython } from "@/lib/pipeline/python";
 import { type NamedTopic, describeSenseShift } from "@/lib/nlp/sense";
 import type { AuthorType } from "@/lib/supabase/types";
 import {
@@ -97,25 +92,24 @@ async function loadWindowText(
 /** Persist per-window term vectors so the UI can explore the space. */
 async function storeVectors(
   context: PipelineContext,
-  embedding: WindowEmbedding,
+  vectors: Record<string, number[]>,
+  windowStart: Date,
   modelName: string,
   terms: string[],
 ): Promise<void> {
   const rows = terms
     .map((term) => {
-      const row = embedding.index.get(term);
-      if (row === undefined) return null;
-
-      const vector = embedding.vectors.data.subarray(
-        row * embedding.vectors.cols,
-        (row + 1) * embedding.vectors.cols,
-      );
+      const vector = vectors[term];
+      if (!vector) return null;
 
       return {
         content_id: null,
         term,
-        window_start: toDateString(embedding.windowStart),
-        vector_data: toVectorLiteral(vector),
+        window_start: toDateString(windowStart),
+        // pgvector's literal form. Built here rather than in Python because the
+        // wire format is JSON either way, and a '[1,2,3]' string is the one
+        // thing PostgREST would have to be told not to re-encode.
+        vector_data: `[${vector.map((v) => v.toFixed(6)).join(",")}]`,
         model_name: modelName,
       };
     })
@@ -193,29 +187,29 @@ export async function driftStage(
     // `minDriftOccurrences`; this only widens the space the rotation is fitted in.
     const embeddingMinCount = Math.max(3, Math.floor(minDriftOccurrences / 2));
 
-    const baseline = embedWindow(baselineText.sentences, baselineStart, baselineEnd, {
-      minCount: embeddingMinCount,
-    });
-    const current = embedWindow(currentText.sentences, currentStart, currentEnd, {
-      minCount: embeddingMinCount,
-    });
-
-    if (baseline.terms.length === 0 || current.terms.length === 0) {
-      return {
-        processed: 0,
-        failed: 0,
-        skipped: true,
-        message: "no terms met the minimum occurrence threshold in one of the windows",
-      };
-    }
-
-    // Alignment throws when the windows share too little vocabulary to fit a
-    // meaningful rotation. That is a refusal to produce a number, not a bug:
-    // unaligned drift scores would be measuring the SVD, not the language.
-    let aligned: WindowEmbedding;
+    // Embedding, alignment and scoring all run in Python — scipy for the
+    // Procrustes solve, sklearn for the truncated SVD, NumPy for the similarity
+    // matrices. What was several hundred lines of hand-written linear algebra
+    // here is now a call, and is checked against a rotation applied on purpose
+    // (pipeline/tests/test_drift.py), which the hand-written version had no
+    // reference implementation to check against.
+    let response;
     try {
-      aligned = alignEmbeddings(baseline, current);
+      response = await detectDriftInPython({
+        baseline: baselineText.sentences,
+        current: currentText.sentences,
+        minOccurrences: minDriftOccurrences,
+        minFrequency: embeddingMinCount,
+        // Pinned to the column width. embedding_store.vector_data is
+        // vector(256) and Postgres rejects anything else — which is the only
+        // thing that catches a mismatch, because the drift scores come out fine
+        // at any dimensionality.
+        dimensions: EMBEDDING_DIM,
+      });
     } catch (error) {
+      // The service refuses when the windows share too little vocabulary to fit
+      // a rotation. That is a refusal to produce a number, not a bug: unaligned
+      // scores would be measuring the SVD's arbitrary basis, not the language.
       return {
         processed: 0,
         failed: 0,
@@ -224,7 +218,7 @@ export async function driftStage(
       };
     }
 
-    const measurements = measureDrift(baseline, aligned, minDriftOccurrences);
+    const measurements = response.measurements;
     const flagged = measurements
       .filter((m) => m.score >= driftThreshold)
       .slice(0, MAX_REPORTED);
@@ -309,8 +303,10 @@ export async function driftStage(
     if (shiftError) throw new Error(`drift write failed: ${shiftError.message}`);
 
     await Promise.all([
-      storeVectors(context, baseline, embeddingModel.model_name, flagged.map((f) => f.term)),
-      storeVectors(context, aligned, embeddingModel.model_name, flagged.map((f) => f.term)),
+      storeVectors(context, response.vectors.baseline, baselineStart, embeddingModel.model_name,
+        flagged.map((f) => f.term)),
+      storeVectors(context, response.vectors.current, currentStart, embeddingModel.model_name,
+        flagged.map((f) => f.term)),
     ]);
 
     await recordLexiconEvolution(context, flagged, detectionDate);

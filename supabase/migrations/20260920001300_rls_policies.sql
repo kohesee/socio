@@ -125,7 +125,8 @@ declare
     'nlp_processing_result', 'topic_master', 'topic_evolution_timeline',
     'semantic_shift_analysis', 'embedding_store', 'cultural_knowledge_node',
     'knowledge_relationship', 'stream_processing_log', 'real_time_alert',
-    'digital_ethnography_analytics', 'research_hypothesis', 'hypothesis_run'
+    'digital_ethnography_analytics', 'research_hypothesis', 'hypothesis_run',
+    'topic_register_vocabulary'
   ];
 begin
   foreach t in array readable loop
@@ -161,16 +162,39 @@ create policy researcher_master_self_update on public.researcher_master
 -- may only stamp their *own* researcher_id, and may not edit the score itself —
 -- the WITH CHECK below constrains the new row, and the model-written columns are
 -- protected by the fact that no UPDATE policy grants them.
+--
+-- The `validated_by is null` arm is what permits *withdrawing* a validation.
+-- Without it the check reads `null = <uuid>`, which evaluates to null rather
+-- than true, so Postgres rejects the update and a researcher can sign off on a
+-- finding but never take it back. The USING clause below restricts withdrawal to
+-- rows the caller signed themselves.
 create policy semantic_shift_validate on public.semantic_shift_analysis
   for update to authenticated
-  using (public.is_researcher())
-  with check (validated_by = public.current_researcher_id());
+  using (
+    public.is_researcher()
+    and (
+      -- Claiming an unvalidated row, or re-attesting your own.
+      validated_by is null
+      or validated_by = public.current_researcher_id()
+    )
+  )
+  with check (
+    validated_by = public.current_researcher_id()
+    or validated_by is null
+  );
 
 -- Acknowledging an alert.
+-- Same shape as the validation policy: the null arm permits un-acknowledging.
 create policy alert_acknowledge on public.real_time_alert
   for update to authenticated
-  using (public.is_researcher())
-  with check (acknowledged_by = public.current_researcher_id());
+  using (
+    public.is_researcher()
+    and (acknowledged_by is null or acknowledged_by = public.current_researcher_id())
+  )
+  with check (
+    acknowledged_by = public.current_researcher_id()
+    or acknowledged_by is null
+  );
 
 -- Researchers author hypotheses and run them.
 create policy hypothesis_insert on public.research_hypothesis

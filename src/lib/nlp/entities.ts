@@ -16,6 +16,7 @@
  */
 
 import type { EntityType } from "@/lib/supabase/types";
+import { isAdmissiblePhrase, isGenericEntityName, normalizeEntityName } from "./phrases";
 
 /**
  * Composite-key separator.
@@ -147,11 +148,23 @@ export function extractEntities(
   const found = new Map<string, ExtractedEntity>();
 
   const record = (entity: ExtractedEntity) => {
-    const key = `${entity.text.toLowerCase()}${KEY_SEPARATOR}${entity.type}`;
+    // Normalise before keying, so "The Ministry of Rural Development" and
+    // "Ministry of Rural Development" resolve to one node rather than splitting
+    // that institution's mention count in half.
+    const name = normalizeEntityName(entity.text);
+    if (name.length < minLength) return;
+
+    // Anaphoric references — "the Ministry", "the Department" — point at
+    // whichever institution the document already named. As graph nodes they
+    // become artificial hubs that every document links to, putting a
+    // placeholder at the centre of the layout.
+    if (isGenericEntityName(name)) return;
+
+    const key = `${name.toLowerCase()}${KEY_SEPARATOR}${entity.type}`;
     const existing = found.get(key);
     // Keep the highest-confidence sighting, and with it the earliest offset.
     if (!existing || entity.confidence > existing.confidence) {
-      found.set(key, entity);
+      found.set(key, { ...entity, text: name });
     }
   };
 
@@ -168,7 +181,7 @@ export function extractEntities(
       // is just a sentence start; a multi-word capitalised span mid-sentence is
       // a proper name worth keeping as a concept.
       const isMultiWord = /[\s-]/.test(span);
-      if (isMultiWord && !isSentenceInitial(text, offset)) {
+      if (isMultiWord && !isSentenceInitial(text, offset) && isAdmissiblePhrase(span)) {
         record({ text: span, type: "concept", offset, confidence: 0.4 });
       }
       continue;
@@ -188,10 +201,22 @@ export function extractEntities(
     record({ text: span, type: "policy", offset: match.index ?? 0, confidence: 0.35 });
   }
 
-  // Salient multi-word keywords with no structural marker become concepts.
+  /*
+   * Salient multi-word keywords with no structural marker become concepts —
+   * but only if they survive the phrase test.
+   *
+   * This path previously admitted *any* multi-word TF-IDF keyword, on the
+   * reasoning that a high-weight bigram must be meaningful. It is not: the
+   * bigram extractor pairs adjacent surviving tokens, so most of its output
+   * spans a syntactic boundary. `cut without`, `digging started` and
+   * `announcements will` all reached the knowledge graph that way, and a graph
+   * full of clause fragments discredits the real entities sitting next to them.
+   */
   const lowerText = text.toLowerCase();
   for (const term of salientTerms) {
     if (!term.includes(" ")) continue; // unigrams are covered by the lexicon layer
+    if (!isAdmissiblePhrase(term)) continue;
+
     const offset = lowerText.indexOf(term.toLowerCase());
     if (offset === -1) continue;
     record({ text: term, type: "concept", offset, confidence: 0.5 });

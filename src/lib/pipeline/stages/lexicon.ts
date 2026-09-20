@@ -13,6 +13,7 @@
 import { logOddsRatio } from "@/lib/nlp/metrics";
 import { ngrams, tokenStrings } from "@/lib/nlp/tokenize";
 import { EXCLUDED_FROM_LEXICON, stopwordsFor } from "@/lib/nlp/stopwords";
+import { isAdmissiblePhrase, suppressPhraseComponents } from "@/lib/nlp/phrases";
 import type { AuthorType } from "@/lib/supabase/types";
 import {
   type PipelineContext,
@@ -78,8 +79,13 @@ async function countByRegister(
       else counts.grassrootsDocuments++;
 
       const unigrams = tokenStrings(row.content_text, { extraStopwords: stopwords });
-      // Bigrams matter here: a great many grassroots coinages are two words.
-      for (const term of [...unigrams, ...ngrams(unigrams, 2)]) {
+
+      // Bigrams matter here — a great many grassroots coinages are two words —
+      // but only the ones that look like noun phrases. See nlp/phrases.ts for
+      // why "occurred together frequently" is not evidence of "is a thing".
+      const bigrams = ngrams(unigrams, 2).filter(isAdmissiblePhrase);
+
+      for (const term of [...unigrams, ...bigrams]) {
         if (EXCLUDED_FROM_LEXICON.has(term)) continue;
         target.set(term, (target.get(term) ?? 0) + 1);
       }
@@ -96,14 +102,14 @@ export async function lexiconStage(
   options: { targetWindowStart?: Date } = {},
 ): Promise<StageResult> {
   return runStage(context, "lexicon", async () => {
-    const { windowDays } = context.config;
+    const { windowDays, windowStepDays } = context.config;
 
     // `targetWindowStart` lets the backfill replay history window by window.
     // That ordering is what makes grassroots→state adoption observable at all:
     // a term has to be recorded as public vocabulary in an earlier window
     // before its later appearance in official text can be recognised as the
     // institution taking it up.
-    const liveStart = windowStart(new Date(), windowDays);
+    const liveStart = windowStart(new Date(), windowDays, windowStepDays);
     const targetStart =
       options.targetWindowStart ?? new Date(liveStart.getTime() - windowDays * 86_400_000);
     const targetEnd = windowEnd(targetStart, windowDays);
@@ -127,13 +133,19 @@ export async function lexiconStage(
     // Grassroots as group A, so a positive z means "distinctively public".
     const ranked = logOddsRatio(counts.grassroots, counts.state);
 
-    const grassrootsTerms = ranked
-      .filter(
-        (r) =>
-          r.zScore >= MIN_Z_SCORE &&
-          r.countA >= MIN_OCCURRENCES,
-      )
-      .slice(0, MAX_TERMS);
+    const admitted = ranked.filter(
+      (r) => r.zScore >= MIN_Z_SCORE && r.countA >= MIN_OCCURRENCES,
+    );
+
+    /*
+     * Drop unigrams that only exist because they are part of a phrase already
+     * on the list. "queue fatigue" is the coinage; listing "queue", "fatigue"
+     * and "queue fatigue" as three separate discoveries triples the apparent
+     * finding and pushes genuinely distinct terms off the end of the table.
+     */
+    const grassrootsTerms = suppressPhraseComponents(
+      admitted.map((r) => ({ ...r, count: r.countA })),
+    ).slice(0, MAX_TERMS);
 
     if (grassrootsTerms.length === 0) {
       return {

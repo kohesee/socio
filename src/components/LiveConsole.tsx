@@ -20,12 +20,24 @@ import { useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import type { LiveStreamRow, StreamStatus } from "@/lib/supabase/types";
 
+/**
+ * Stage colours, from the theme.
+ *
+ * These were GitHub Primer's hex values, hardcoded — #3fb950, #58a6ff,
+ * #f85149 — alongside #0d1117 for the background. They survived the palette
+ * rewrite that removed exactly those tokens from globals.css, because nothing
+ * was searching components for literal colours, only the stylesheet.
+ *
+ * The cost was not only inconsistency: with the background pinned to a dark hex
+ * and the text to a light one, this panel rendered as a black box in light mode
+ * regardless of the theme around it.
+ */
 const STATUS_COLOR: Record<StreamStatus, string> = {
-  succeeded: "#3fb950",
-  running: "#58a6ff",
-  queued: "#8b949e",
-  skipped: "#8b949e",
-  failed: "#f85149",
+  succeeded: "var(--status-success)",
+  running: "var(--accent)",
+  queued: "var(--text-tertiary)",
+  skipped: "var(--text-tertiary)",
+  failed: "var(--status-danger)",
 };
 
 const STAGE_LABEL: Record<string, string> = {
@@ -66,8 +78,14 @@ export function LiveConsole({
           });
         },
       )
-      .subscribe((status) => {
+      .subscribe((status, error) => {
         setConnected(status === "SUBSCRIBED");
+        // Surfaced rather than swallowed. A channel that never subscribes is
+        // indistinguishable from a quiet pipeline once the indicator settles on
+        // "static", and the status is the only thing that says which.
+        if (status !== "SUBSCRIBED") {
+          console.warn(`[live console] realtime status: ${status}`, error ?? "");
+        }
       });
 
     return () => {
@@ -76,7 +94,7 @@ export function LiveConsole({
   }, [maxRows]);
 
   return (
-    <div>
+    <div className="flex min-h-0 flex-1 flex-col">
       <div
         className="flex items-center justify-between border-b px-3 py-1.5"
         style={{ borderColor: "var(--border-subtle)" }}
@@ -94,22 +112,29 @@ export function LiveConsole({
 
       <div
         ref={scrollRef}
-        className="max-h-[300px] overflow-y-auto px-3 py-2.5"
-        style={{ background: "#0d1117", fontFamily: "var(--font-mono)", fontSize: "11.5px" }}
+        // Fills whatever height the card has rather than stopping at a fixed
+        // 300px. The card stretches to its grid row, so a capped log left a
+        // third of the panel empty next to the taller card beside it.
+        className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5"
+        style={{
+          background: "var(--surface-sunken)",
+          fontFamily: "var(--font-mono)",
+          fontSize: "var(--text-2xs)",
+        }}
         role="log"
         aria-live="polite"
         aria-label="Pipeline stage log"
       >
         {rows.length === 0 ? (
-          <p style={{ color: "#8b949e" }}>waiting for pipeline activity…</p>
+          <p style={{ color: "var(--text-tertiary)" }}>waiting for pipeline activity…</p>
         ) : (
           rows.map((row) => (
             <div key={row.stream_id} className="flex gap-2 py-0.5 leading-relaxed">
-              <span style={{ color: "#6e7681" }}>{formatTime(row.started_at)}</span>
-              <span style={{ color: STATUS_COLOR[row.status] ?? "#8b949e" }}>
+              <span style={{ color: "var(--text-tertiary)" }}>{formatTime(row.started_at)}</span>
+              <span style={{ color: STATUS_COLOR[row.status] ?? "var(--text-tertiary)" }}>
                 {STAGE_LABEL[row.stage] ?? row.stage}
               </span>
-              <span style={{ color: "#c9d1d9" }} className="min-w-0 flex-1 break-words">
+              <span style={{ color: "var(--text-secondary)" }} className="min-w-0 flex-1 break-words">
                 {describe(row)}
               </span>
             </div>

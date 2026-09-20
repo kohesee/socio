@@ -24,6 +24,18 @@ services:
   # ── Database ───────────────────────────────────────────────────────────────
   db:
     image: pgvector/pgvector:pg16
+    # Realtime reads the write-ahead log, which needs logical decoding. The
+    # stock image ships wal_level=replica, where the replication slot simply
+    # cannot be created — and the failure surfaces as a Realtime container
+    # restarting, not as anything a reader would connect to the WAL.
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_replication_slots=10
+      - -c
+      - max_wal_senders=10
     environment:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: postgres
@@ -88,12 +100,50 @@ services:
       PGRST_DB_USE_LEGACY_GUCS: "false"
       PGRST_APP_SETTINGS_JWT_SECRET: super-secret-jwt-token-with-at-least-32-characters-long
 
+  # ── Realtime ───────────────────────────────────────────────────────────────
+  #
+  # Streams changes to subscribed tables over a websocket. Without it the live
+  # console is a snapshot that never updates and says so — which is honest, and
+  # not what a platform built around continuous observation should settle for.
+  realtime:
+    image: supabase/realtime:v2.30.34
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      PORT: "4000"
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: supabase_admin
+      DB_PASSWORD: postgres
+      DB_NAME: postgres
+      # Realtime keeps its own tables in _realtime and migrates them on start.
+      DB_AFTER_CONNECT_QUERY: "SET search_path TO _realtime"
+      DB_ENC_KEY: supabaserealtime
+      API_JWT_SECRET: super-secret-jwt-token-with-at-least-32-characters-long
+      SECRET_KEY_BASE: UpNVntn3cDxHJpq99YMc1T1AQgQpc8kfYTuRgBiYa15BLrx8etQoXz3gZv1/u2oq
+      ERL_AFLAGS: -proto_dist inet_tcp
+      DNS_NODE: "realtime@127.0.0.1"
+      RLIMIT_NOFILE: "10000"
+      APP_NAME: realtime
+      SEED_SELF_HOST: "true"
+      RUN_JANITOR: "true"
+    healthcheck:
+      # The root endpoint, not /api/tenants/.../health — that one requires an
+      # API token and answers 403 to an unauthenticated probe, so a healthcheck
+      # against it reports the service unhealthy forever while it works fine.
+      test: ["CMD-SHELL", "curl -sf http://localhost:4000/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
   # ── API gateway ────────────────────────────────────────────────────────────
   gateway:
     image: nginx:1.27-alpine
     depends_on:
       auth: { condition: service_healthy }
       rest: { condition: service_started }
+      realtime: { condition: service_started }
     volumes:
       - ./docker/nginx.conf:/etc/nginx/nginx.conf:ro
     ports:
@@ -250,7 +300,7 @@ services:
       AI_SERVICE_URL: http://ai:8000
       # The internal listener. From the host it is localhost:29092.
       KAFKA_BROKERS: kafka:9092
-    command: ["npx", "tsx", "--tsconfig", "tsconfig.json", "scripts/worker.ts", "--bootstrap"]
+    command: ["npx", "tsx", "--tsconfig", "tsconfig.json", "scripts/worker.ts", "--bootstrap", "--watch"]
 
 volumes:
   db-data:

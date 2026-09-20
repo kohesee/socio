@@ -271,7 +271,10 @@ export default async function DashboardPage() {
         </Card>
 
         {/* Live console */}
-        <Card span={4} className="lg:col-span-4">
+        {/* The one card that should stretch: the grid makes it as tall as the
+            topic river beside it, and a scrolling log is the one panel where
+            the extra height is useful rather than empty. */}
+        <Card span={4} className="lg:col-span-4" fill>
           <CardHeader
             title="Pipeline activity"
             hint="Most recent stage executions"
@@ -281,7 +284,7 @@ export default async function DashboardPage() {
               </Link>
             }
           />
-          <CardBody flush>
+          <CardBody flush fill>
             {streams.length > 0 ? (
               <LiveConsole initialRows={streams} />
             ) : (
@@ -307,8 +310,8 @@ export default async function DashboardPage() {
                 <thead>
                   <tr>
                     <th>Term</th>
-                    <th>Was used in</th>
-                    <th>Now used in</th>
+                    <th>Appeared with</th>
+                    <th>Now appears with</th>
                     <th className="text-right">Score</th>
                   </tr>
                 </thead>

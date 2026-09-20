@@ -69,8 +69,8 @@ export function DriftTable({
         <thead>
           <tr>
             <th>Term</th>
-            <th>Was used in</th>
-            <th>Now used in</th>
+            <th>Appeared with</th>
+            <th>Now appears with</th>
             <th className="text-right">Score</th>
             <th className="text-right">Occurrences</th>
             <th>Status</th>
@@ -238,34 +238,46 @@ function ScoreBar({ score }: { score: number }) {
  * confident label with nothing under it would be exactly the kind of assertion
  * this platform is not entitled to make.
  */
+/**
+ * One side of a drift: the company the word was keeping, then or now.
+ *
+ * The column says "appeared with", not "meant". The mockup's glosses — "Public
+ * action" becoming "Online mobilization" — were written by a person who read
+ * the documents. What is measured here is which words a term sits beside, and
+ * briefly labelling that "Meant" produced rows asserting that `empty` meant
+ * "pressure storage", which is not a weaker version of the mockup's claim but a
+ * different and false one.
+ *
+ * A short label still leads, because eight collocates in a table cell is
+ * evidence a reader has to interpret rather than a finding they can read. It is
+ * derived, never invented — the tracked subject when one clearly fits,
+ * otherwise the two strongest collocates — and the full list stays beneath it,
+ * because a label with nothing visible behind it is the opposite failure.
+ */
 function Sense({ text, muted = false }: { text: string | null; muted?: boolean }) {
   if (!text) return <span style={{ color: "var(--text-tertiary)" }}>—</span>;
 
   const separator = text.indexOf(" · ");
-  const heading = separator === -1 ? null : text.slice(0, separator);
-  const collocates = separator === -1 ? text : text.slice(separator + 3);
-
-  const located = heading !== null && heading !== "No matching subject";
+  const label = separator === -1 ? text : text.slice(0, separator);
+  const collocates = separator === -1 ? "" : text.slice(separator + 3);
 
   return (
     <div>
-      {heading ? (
+      <p
+        className="text-sm font-medium"
+        style={{ color: muted ? "var(--text-secondary)" : "var(--text-primary)" }}
+      >
+        {label}
+      </p>
+      {collocates ? (
         <p
-          className="text-sm font-medium"
-          style={{
-            color: located
-              ? muted
-                ? "var(--text-secondary)"
-                : "var(--text-primary)"
-              : "var(--text-tertiary)",
-          }}
+          className="mt-0.5 text-2xs leading-snug"
+          style={{ color: "var(--text-tertiary)" }}
+          title="The words this term appeared beside. The shift score was computed from these."
         >
-          {located ? heading : "No matching subject"}
+          {collocates}
         </p>
       ) : null}
-      <p className="mt-0.5 text-xs leading-snug" style={{ color: "var(--text-tertiary)" }}>
-        {collocates}
-      </p>
     </div>
   );
 }

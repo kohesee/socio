@@ -23,11 +23,14 @@ loadEnv({ path: ".env" });
 function parseArgs(argv: string[]): {
   once: boolean;
   bootstrap: boolean;
+  /** After bootstrapping, keep ticking instead of exiting. */
+  watch: boolean;
   only?: string[];
   intervalMs: number;
 } {
   const once = argv.includes("--once");
   const bootstrap = argv.includes("--bootstrap");
+  const watch = argv.includes("--watch");
 
   const onlyIndex = argv.indexOf("--only");
   const only =
@@ -40,6 +43,7 @@ function parseArgs(argv: string[]): {
   return {
     once,
     bootstrap,
+    watch,
     only,
     intervalMs: (Number.isFinite(tickSeconds) && tickSeconds > 0 ? tickSeconds : 20) * 1000,
   };
@@ -65,7 +69,7 @@ function report(summary: TickSummary, heading: string): void {
 }
 
 async function main(): Promise<void> {
-  const { once, bootstrap, only, intervalMs } = parseArgs(process.argv.slice(2));
+  const { once, bootstrap, watch, only, intervalMs } = parseArgs(process.argv.slice(2));
 
   const context = createContext({
     log: (message) => console.log(`${timestamp()} ${message}`),
@@ -74,7 +78,18 @@ async function main(): Promise<void> {
   if (bootstrap) {
     const summary = await runBootstrap(context);
     report(summary, "Bootstrap finished");
-    process.exit(summary.stages.some((s) => s.error) ? 1 : 0);
+
+    const failed = summary.stages.some((s) => s.error);
+
+    // `--watch` continues into the tick loop instead of exiting.
+    //
+    // Without it the containerised worker backfilled the corpus and stopped,
+    // which leaves a platform whose whole premise is continuous observation
+    // sitting idle — the stage log has nothing further to report and the live
+    // console can only ever say "static", however well the rest is wired.
+    if (!watch || failed) {
+      process.exit(failed ? 1 : 0);
+    }
   }
 
   if (once) {

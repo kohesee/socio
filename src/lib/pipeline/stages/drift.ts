@@ -262,6 +262,7 @@ export async function driftStage(
         measurement.baselineNeighbours,
         measurement.currentNeighbours,
         namedTopics,
+        measurement.term,
       );
 
       return {
@@ -274,16 +275,16 @@ export async function driftStage(
          * whether the sentence is fair. Dropping the collocates would leave a
          * confident label with nothing visible behind it.
          */
+        // A short label, then the collocates that justify it.
+        //
+        // The label leads because a table cell holding eight words is evidence
+        // a reader has to interpret, not a finding they can read. The
+        // collocates stay because a label with nothing visible behind it is the
+        // opposite failure.
         original_context:
-          (sense.before.topicName
-            ? `Used in “${sense.before.topicName}” · `
-            : "No matching subject · ") +
-          (measurement.baselineNeighbours.join(", ") || "—"),
+          `${sense.before.label} · ` + (measurement.baselineNeighbours.join(", ") || "—"),
         new_context:
-          (sense.after.topicName
-            ? `Used in “${sense.after.topicName}” · `
-            : "No matching subject · ") +
-          (measurement.currentNeighbours.join(", ") || "—"),
+          `${sense.after.label} · ` + (measurement.currentNeighbours.join(", ") || "—"),
         shift_score: Number(measurement.score.toFixed(4)),
         detection_date: detectionDate,
         baseline_window_start: toDateString(baselineStart),
@@ -295,6 +296,24 @@ export async function driftStage(
         model_id: model.model_id,
       };
     });
+
+    // Clear this window's previous detections before writing the new ones.
+    //
+    // Upserting alone leaves behind every term the detector used to flag and no
+    // longer does, so a model that gets better keeps its old mistakes on screen
+    // for good. That is how `empty` and `stays` survived the change that stopped
+    // them being candidates at all.
+    //
+    // Reviewed rows are kept: a researcher's judgement is not the model's to
+    // discard, and a confirmed finding that the current model would miss is
+    // itself worth seeing.
+    const { error: clearError } = await context.db
+      .from("semantic_shift_analysis")
+      .delete()
+      .eq("detection_date", detectionDate)
+      .is("review_outcome", null);
+
+    if (clearError) throw new Error(`could not clear stale drift rows: ${clearError.message}`);
 
     const { error: shiftError } = await context.db
       .from("semantic_shift_analysis")

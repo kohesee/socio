@@ -58,3 +58,12 @@ alter database postgres set search_path to "$user", public, extensions;
 -- anything tries to ALTER it — a missing publication fails the migration rather
 -- than degrading the feature.
 create publication supabase_realtime;
+
+-- Realtime's own schema and the superuser role it connects as.
+--
+-- It migrates its tables into _realtime on first start, and it reads the
+-- write-ahead log, which needs REPLICATION. Without the role it restarts in a
+-- loop with an authentication error that says nothing about replication.
+create role supabase_admin login password 'postgres' superuser createdb createrole replication bypassrls;
+create schema if not exists _realtime authorization supabase_admin;
+grant all on schema _realtime to supabase_admin;

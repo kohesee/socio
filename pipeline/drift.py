@@ -276,7 +276,7 @@ def measure(
             out.append(
                 DriftMeasurement(term, global_score, global_score,
                                  base.counts[term], aligned.counts[term],
-                                 base_nb[:8], cur_nb[:8])
+                                 base_nb[:12], cur_nb[:12])
             )
             continue
 
@@ -292,8 +292,92 @@ def measure(
         out.append(
             DriftMeasurement(term, score, global_score,
                              base.counts[term], aligned.counts[term],
-                             base_nb[:8], cur_nb[:8])
+                             base_nb[:12], cur_nb[:12])
         )
 
     out.sort(key=lambda m: m.score, reverse=True)
     return out
+
+
+# ── Which words can undergo semantic change ─────────────────────────────────
+
+#: Sentences sampled when deciding a term's part of speech. Enough to settle
+#: whether a word is usually a noun; far short of tagging the whole window,
+#: which would cost more than the filter saves.
+POS_SAMPLE_SENTENCES = 400
+
+#: A term must be tagged one of these in most of its appearances.
+NOUN_TAGS = {"NOUN", "PROPN"}
+
+
+def noun_vocabulary(sentences: list[list[str]], sample: int = POS_SAMPLE_SENTENCES) -> set[str]:
+    """The terms that behave as nouns in this window.
+
+    Semantic shift detection needs restricting to words that *have* a sense to
+    shift. Run unrestricted, the detector's top results on this corpus were
+    `empty`, `stays`, `months` and `may` — an adjective, a verb, a time noun and
+    a modal — above `gateway`, which is the one word in the corpus that actually
+    changed meaning.
+
+    That is not the detector misfiring. Those words genuinely did change the
+    company they keep, because the company an adjective keeps is whatever it was
+    describing that week: "empty" sits beside tanks in a window about water and
+    beside forms in a window about paperwork. The neighbourhood moved; the word
+    did not. Measuring it and reporting it as meaning change is a category
+    error, and it buries the one real finding under five spurious ones.
+
+    Restricting to nouns is the standard move in this literature — noun sense
+    change is the canonical case — and it is cheap here because the tagger is
+    already resident in this process for concept extraction.
+    """
+    from .entities import _tagger
+
+    try:
+        tagger = _tagger()
+    except Exception:  # noqa: BLE001 — a missing model must not fail the stage
+        return set()
+
+    # Longer sentences first: a term's grammatical role is clearer with context
+    # around it, and a window's short fragments settle nothing.
+    ordered = sorted(sentences, key=len, reverse=True)[:sample]
+    texts = [" ".join(tokens) for tokens in ordered if len(tokens) >= 3]
+    if not texts:
+        return set()
+
+    tallies: dict[str, dict[str, int]] = {}
+
+    for start in range(0, len(texts), 64):
+        batch = texts[start : start + 64]
+        tagged_batch = tagger(batch)
+        if tagged_batch and isinstance(tagged_batch[0], dict):
+            tagged_batch = [tagged_batch]
+
+        for tagged in tagged_batch:
+            word = ""
+            tag = ""
+            for token in tagged:
+                piece = token.get("word", "")
+                current = token.get("entity") or token.get("entity_group") or ""
+                if piece.startswith("##"):
+                    word += piece[2:]
+                    continue
+                if word:
+                    counts = tallies.setdefault(word, {})
+                    counts[tag] = counts.get(tag, 0) + 1
+                word, tag = piece, current
+            if word:
+                counts = tallies.setdefault(word, {})
+                counts[tag] = counts.get(tag, 0) + 1
+
+    nouns: set[str] = set()
+    for term, counts in tallies.items():
+        total = sum(counts.values())
+        if total == 0:
+            continue
+        noun_share = sum(n for tag, n in counts.items() if tag in NOUN_TAGS) / total
+        # A clear majority, not a plurality: words that are noun about half the
+        # time are exactly the ambiguous ones whose neighbourhoods wander.
+        if noun_share >= 0.6:
+            nouns.add(term)
+
+    return nouns

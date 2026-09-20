@@ -13,15 +13,26 @@ export function Card({
   children,
   className = "",
   span,
+  fill,
 }: {
   children: ReactNode;
   className?: string;
   /** Column span within the 12-column dashboard grid. */
   span?: number;
+  /**
+   * Lay the card out as a column so a body marked `fill` can take the leftover
+   * height.
+   *
+   * Opt-in rather than default: a card is stretched by the grid to match the
+   * tallest in its row, and most panels should simply end where their content
+   * does rather than stretch a table to fill the gap. Only a scrolling panel —
+   * the stage log — genuinely wants the extra space.
+   */
+  fill?: boolean;
 }) {
   return (
     <section
-      className={`card ${className}`}
+      className={`card ${fill ? "flex flex-col" : ""} ${className}`}
       style={span ? { gridColumn: `span ${span} / span ${span}` } : undefined}
     >
       {children}
@@ -57,11 +68,20 @@ export function CardBody({
   children,
   className = "",
   flush,
+  fill,
 }: {
   children: ReactNode;
   className?: string;
   /** Remove padding, for tables that should meet the card edge. */
   flush?: boolean;
+  /** Take the card's leftover height. Requires `fill` on the Card. */
+  fill?: boolean;
 }) {
-  return <div className={`${flush ? "" : "card-body"} ${className}`}>{children}</div>;
+  return (
+    <div
+      className={`${flush ? "" : "card-body"} ${fill ? "flex min-h-0 flex-1 flex-col" : ""} ${className}`}
+    >
+      {children}
+    </div>
+  );
 }

@@ -196,6 +196,9 @@ class DriftRequest(BaseModel):
     #: persist them to embedding_store. All of them would be a few hundred
     #: kilobytes of JSON per window for rows nothing reads.
     vectorsFor: int = 60
+    #: Restrict candidates to words that behave as nouns in this window.
+    #: See drift.noun_vocabulary for why.
+    nounsOnly: bool = True
 
 
 @app.post("/detect_drift")
@@ -234,6 +237,14 @@ def detect_drift(request: DriftRequest) -> dict:
     aligned = drift.align(base, current)
     measurements = drift.measure(base, aligned, min_occurrences=request.minOccurrences)
 
+    nouns_kept = None
+    if request.nounsOnly:
+        nouns = drift.noun_vocabulary(request.baseline + request.current)
+        if nouns:
+            nouns_kept = len(nouns)
+            measurements = [m for m in measurements if m.term in nouns]
+
+
     return {
         "ok": True,
         "measurements": [
@@ -260,6 +271,7 @@ def detect_drift(request: DriftRequest) -> dict:
                 if m.term in aligned.index
             },
         },
+        "nounsKept": nouns_kept,
         "baselineTerms": len(base.terms),
         "currentTerms": len(current.terms),
         "sharedTerms": shared,

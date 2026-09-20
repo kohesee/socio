@@ -62,6 +62,15 @@ export interface PipelineContext {
   db: SupabaseClient;
   bus: StreamBus;
   config: PipelineConfig;
+  /**
+   * Which StreamBus implementation is in use.
+   *
+   * Recorded on every stage row so the UI can report the live driver. The Live
+   * Streams page used to state which bus was running in prose, and went on
+   * describing a Postgres queue for some time after the pipeline had moved to
+   * Kafka — a claim about the running system that nothing could contradict.
+   */
+  driver?: "kafka" | "postgres";
   /** Stage-level progress reporting; defaults to console. */
   log: (message: string) => void;
 }
@@ -123,6 +132,7 @@ export async function runStage(
         message: message?.slice(0, 1000) ?? null,
         started_at: startedAt.toISOString(),
         finished_at: new Date().toISOString(),
+        driver: context.driver ?? null,
       })
       .then(
         () => undefined,

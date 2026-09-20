@@ -54,6 +54,15 @@ export default async function StreamsPage() {
     stageStats.set(row.stage, stat);
   }
 
+  // Which bus actually ran, read from what the pipeline recorded rather than
+  // stated here. The previous version of this panel described a Postgres queue
+  // and explained that a Kafka driver "is a drop-in replacement if throughput
+  // ever warrants a broker" — while Kafka was running, with a consumer group
+  // and a dead-letter topic. A page that describes its own system from a string
+  // literal will eventually describe a system that no longer exists.
+  const driver = streams.find((row) => row.driver)?.driver ?? null;
+  const usingKafka = driver === "kafka";
+
   return (
     <div className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6">
       <header className="mb-4">
@@ -85,14 +94,25 @@ export default async function StreamsPage() {
         <Card span={12} className="lg:col-span-12">
           <CardHeader
             title="Streaming architecture"
-            hint="Each stage claims work from the previous one through a Postgres-backed queue with at-least-once delivery"
+            hint={
+              driver
+                ? `Each stage claims work from the previous one through ${
+                    usingKafka ? "Apache Kafka" : "a Postgres-backed queue"
+                  }, with at-least-once delivery`
+                : "Each stage claims work from the previous one with at-least-once delivery"
+            }
           />
           <CardBody>
             <ol className="flex flex-wrap items-center gap-x-1 gap-y-2">
               {[
                 { label: "Bright Data", note: simulated ? "simulated" : "live" },
                 { label: "Collector", note: "normalise · dedupe" },
-                { label: "Queue", note: "claim · lease · retry" },
+                // Named for whatever is actually carrying the work, so the
+                // diagram cannot go on describing a queue after the pipeline
+                // has moved to a broker.
+                usingKafka
+                  ? { label: "Kafka", note: "consumer groups · offsets · DLQ" }
+                  : { label: "Queue", note: "claim · lease · retry" },
                 { label: "NLP", note: "sentiment · entities · TF-IDF" },
                 { label: "NMF", note: "dynamic topics" },
                 { label: "PPMI-SVD", note: "semantic drift" },
@@ -119,13 +139,34 @@ export default async function StreamsPage() {
               ))}
             </ol>
             <p className="mt-3 text-xs leading-relaxed" style={{ color: "var(--text-tertiary)" }}>
-              The specification names Apache Kafka for the streaming layer. The
-              queue here implements the same contract — exclusive claim with a
-              visibility lease, explicit acknowledgement, exponential-backoff
-              retry, dead-lettering — inside Postgres, which lets a document be
-              written to the corpus and enqueued in one transaction. A Kafka
-              driver satisfying the same <code>StreamBus</code> interface is a
-              drop-in replacement if throughput ever warrants a broker.
+              {driver === null ? (
+                <>
+                  No stage has recorded which stream bus it used yet. Run the
+                  worker and this will report the live driver.
+                </>
+              ) : usingKafka ? (
+                <>
+                  Running on <strong>Apache Kafka</strong>, as the specification
+                  names. Stages are independent consumer groups committing their
+                  own offsets, so one can be replayed from an earlier point
+                  without disturbing the others; failures go to a{" "}
+                  <code>.retry</code> topic with exponential backoff and then to{" "}
+                  <code>.dlq</code> rather than blocking the partition. Set{" "}
+                  <code>KAFKA_BROKERS</code> empty to fall back to the Postgres
+                  queue, which satisfies the same <code>StreamBus</code>{" "}
+                  interface and buys transactional enqueue-with-write instead.
+                </>
+              ) : (
+                <>
+                  Running on the <strong>Postgres queue</strong>: exclusive claim
+                  with a visibility lease, explicit acknowledgement,
+                  exponential-backoff retry and dead-lettering, which lets a
+                  document be written to the corpus and enqueued in one
+                  transaction. The Kafka driver satisfies the same{" "}
+                  <code>StreamBus</code> interface — set{" "}
+                  <code>KAFKA_BROKERS</code> to use it.
+                </>
+              )}
             </p>
           </CardBody>
         </Card>

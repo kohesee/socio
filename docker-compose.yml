@@ -214,9 +214,14 @@ services:
       gateway: { condition: service_healthy }
     environment:
       # The browser resolves this, so it must be the host's address, not the
-      # compose service name — the two differ and using the wrong one produces
-      # a page that renders and then cannot log in.
+      # compose service name.
       NEXT_PUBLIC_SUPABASE_URL: http://localhost:54331
+      # And the server inside this container resolves *this* one. `localhost`
+      # here is the container, not the host, so sharing the value above makes
+      # every server-side session check fail: registration succeeds, the cookie
+      # is set, and the proxy bounces straight back to the sign-in page because
+      # it cannot reach the auth service to validate what it was given.
+      SUPABASE_INTERNAL_URL: http://gateway:8000
       NEXT_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
     ports:
       - "3000:3000"

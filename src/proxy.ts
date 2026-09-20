@@ -17,6 +17,7 @@
  *     service for it.
  */
 
+import { AUTH_STORAGE_KEY, supabaseInternalUrl } from "@/lib/supabase/internal-url";
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
@@ -26,7 +27,7 @@ const PUBLIC_PATHS = ["/login", "/register", "/auth"];
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
 
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const url = supabaseInternalUrl();
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
   // Without configuration there is no session to refresh and no way to
@@ -36,6 +37,9 @@ export async function proxy(request: NextRequest) {
   if (!url || !anonKey) return response;
 
   const supabase = createServerClient(url, anonKey, {
+    // Must match the browser client, or the server looks for a cookie
+    // that nothing wrote. See AUTH_STORAGE_KEY.
+    auth: { storageKey: AUTH_STORAGE_KEY },
     cookies: {
       getAll() {
         return request.cookies.getAll();

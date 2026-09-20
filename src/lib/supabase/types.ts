@@ -427,6 +427,8 @@ export interface LiveStreamRow {
   finished_at: string | null;
   source_name: string | null;
   source_type: SourceType | null;
+  /** Which StreamBus ran this stage. Null for rows written before it was recorded. */
+  driver: "kafka" | "postgres" | null;
 }
 
 export interface KnowledgeGraphEdgeRow {

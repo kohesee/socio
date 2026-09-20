@@ -8,6 +8,7 @@
  */
 
 import { createBrowserClient } from "@supabase/ssr";
+import { AUTH_STORAGE_KEY } from "./internal-url";
 
 export function createClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -20,5 +21,7 @@ export function createClient() {
     );
   }
 
-  return createBrowserClient(url, anonKey);
+  return createBrowserClient(url, anonKey, {
+    auth: { storageKey: AUTH_STORAGE_KEY },
+  });
 }

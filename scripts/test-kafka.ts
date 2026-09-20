@@ -108,6 +108,68 @@ async function main(): Promise<void> {
 
     for (const message of rest.slice(1)) await bus.ack(message.id);
 
+    // ── topic isolation ───────────────────────────────────────────────────
+    //
+    // One consumer feeds one buffer across every subscribed topic, so a batch
+    // has to be filtered by topic. Without that, asking for one stream returns
+    // whatever arrived on another — silent cross-contamination that no type
+    // checker can see.
+    const otherTopic = `${topic}.other`;
+    await bus.publish(otherTopic, [{ payload: { marker: "other-stream" } }]);
+    await bus.publish(topic, [{ payload: { marker: "main-stream" } }]);
+
+    const fromOther = await bus.consume<{ marker: string }>(otherTopic, 10);
+    check(
+      "consume returns only the requested topic",
+      fromOther.every((m) => m.payload.marker === "other-stream"),
+      `got markers: ${fromOther.map((m) => m.payload.marker).join(", ") || "none"}`,
+    );
+    for (const message of fromOther) await bus.ack(message.id);
+
+    const fromMain = await bus.consume<{ marker: string }>(topic, 10);
+    check(
+      "the other topic's messages were not consumed by mistake",
+      fromMain.every((m) => m.payload.marker !== "other-stream"),
+      `got markers: ${fromMain.map((m) => m.payload.marker).join(", ") || "none"}`,
+    );
+    for (const message of fromMain) await bus.ack(message.id);
+
+    // ── out-of-order acks must not commit past live work ──────────────────
+    //
+    // The failure this guards is silent and unrecoverable: acking later
+    // messages while an earlier one is still in flight must not advance the
+    // committed offset past it, or a crash loses that message permanently.
+    const ordered = `${topic}.ordered`;
+    await bus.publish(
+      ordered,
+      Array.from({ length: 3 }, (_, i) => ({ payload: { seq: i } })),
+    );
+
+    const three = await bus.consume<{ seq: number }>(ordered, 3);
+    if (three.length === 3) {
+      // Ack the last two, leave the first in flight.
+      await bus.ack(three[1].id);
+      await bus.ack(three[2].id);
+
+      const beforeFirstAck = await bus.depth(ordered);
+      check(
+        "committing stops at an unacked message",
+        beforeFirstAck.queued > 0 || beforeFirstAck.running > 0,
+        `lag ${beforeFirstAck.queued}, in flight ${beforeFirstAck.running} — ` +
+          `zero of both would mean the offset advanced past message 0`,
+      );
+
+      await bus.ack(three[0].id);
+      const afterFirstAck = await bus.depth(ordered);
+      check(
+        "the run commits once the gap is filled",
+        afterFirstAck.queued === 0,
+        `lag ${afterFirstAck.queued}`,
+      );
+    } else {
+      check("three ordered messages were delivered", false, `got ${three.length}`);
+    }
+
     // ── depth ─────────────────────────────────────────────────────────────
     const depth = await bus.depth(topic);
     check(

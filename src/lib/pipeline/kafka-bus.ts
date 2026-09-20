@@ -107,6 +107,17 @@ export class KafkaStreamBus implements StreamBus {
    */
   private readonly acked = new Map<string, Set<bigint>>();
 
+  /**
+   * Oldest offset per topic-partition that has not yet been committed.
+   *
+   * Set when a partition first delivers a message, and advanced past each
+   * committed run. Without it there is no way to distinguish "offset 3 was
+   * acked and committed" from "offset 3 is still being processed" — both look
+   * like an absence from the acked set, and conflating them commits past live
+   * work.
+   */
+  private readonly lowWaterMark = new Map<string, bigint>();
+
   /** Buffered batch, filled by the consumer's run loop and drained by consume(). */
   private buffer: StreamMessage[] = [];
   private running = false;
@@ -220,6 +231,10 @@ export class KafkaStreamBus implements StreamBus {
     this.admin = null;
     this.running = false;
     this.subscribed.clear();
+    this.lowWaterMark.clear();
+    this.acked.clear();
+    this.inFlight.clear();
+    this.buffer = [];
   }
 
   // ── StreamBus ─────────────────────────────────────────────────────────────
@@ -261,14 +276,38 @@ export class KafkaStreamBus implements StreamBus {
   ): Promise<Array<StreamMessage<T>>> {
     await this.ensureSubscribed(topic);
 
-    // Wait for the run loop to fill the buffer, or give up and report empty.
+    /*
+     * One consumer feeds one buffer for every subscribed topic, so the batch
+     * must be filtered. Draining the buffer blindly would hand a caller asking
+     * for `raw.content` whatever happened to arrive on `parsed.content`.
+     *
+     * Messages from a retry topic are reported under their origin topic (see
+     * `stripSuffix` in the run loop), so both belong to the same logical stream
+     * and match here, which is the intended behaviour.
+     */
     const deadline = Date.now() + this.fetchTimeoutMs;
-    while (this.buffer.length === 0 && Date.now() < deadline) {
+    let batch = this.takeFromBuffer(topic, batchSize);
+
+    while (batch.length === 0 && Date.now() < deadline) {
       await sleep(50);
+      batch = this.takeFromBuffer(topic, batchSize);
     }
 
-    const batch = this.buffer.splice(0, batchSize);
     return batch as Array<StreamMessage<T>>;
+  }
+
+  /** Remove up to `limit` buffered messages belonging to `topic`. */
+  private takeFromBuffer(topic: string, limit: number): StreamMessage[] {
+    const taken: StreamMessage[] = [];
+    const remaining: StreamMessage[] = [];
+
+    for (const message of this.buffer) {
+      if (taken.length < limit && message.topic === topic) taken.push(message);
+      else remaining.push(message);
+    }
+
+    this.buffer = remaining;
+    return taken;
   }
 
   async ack(messageId: number | string): Promise<void> {
@@ -381,9 +420,19 @@ export class KafkaStreamBus implements StreamBus {
         } catch {
           // Unparseable payloads cannot be retried into usefulness. Record the
           // offset as acked so the partition advances past it.
+          const badKey = `${messageTopic}:${partition}`;
+          if (!this.lowWaterMark.has(badKey)) {
+            this.lowWaterMark.set(badKey, BigInt(message.offset));
+          }
           this.markAcked({ topic: messageTopic, partition, offset: message.offset });
           await this.commitContiguous(messageTopic, partition);
           return;
+        }
+
+        // First sighting of a partition establishes where committing starts.
+        const partitionKey = `${messageTopic}:${partition}`;
+        if (!this.lowWaterMark.has(partitionKey)) {
+          this.lowWaterMark.set(partitionKey, BigInt(message.offset));
         }
 
         this.inFlight.set(id, {
@@ -422,35 +471,44 @@ export class KafkaStreamBus implements StreamBus {
     const set = this.acked.get(key);
     if (!set || set.size === 0) return;
 
-    const pending = new Set(
-      [...this.inFlight.values()]
-        .filter((m) => m.topic === topic && m.partition === partition)
-        .map((m) => BigInt(m.offset)),
-    );
-
-    const sorted = [...set].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    /*
+     * Advance from the low-water mark — the oldest offset not yet committed —
+     * and stop at the first offset that has not been acked.
+     *
+     * The obvious implementation, walking from the lowest *acked* offset, is
+     * wrong in a way that loses messages. A message still being processed has
+     * not been acked, so it is not in the set at all, and starting from the
+     * lowest acked offset simply steps over it: with 3, 4 and 5 delivered and
+     * only 4 and 5 acked, that logic commits offset 6, and a crash then resumes
+     * past message 3, which is never redelivered and never processed.
+     *
+     * Anchoring on the low-water mark makes the gap visible. Offset 3 is absent
+     * from the acked set, the walk stops immediately, and nothing is committed
+     * until 3 is done.
+     */
+    const lowWater = this.lowWaterMark.get(key);
+    if (lowWater === undefined) return;
 
     let highest: bigint | null = null;
-    let cursor = sorted[0];
-
-    for (const offset of sorted) {
-      if (offset !== cursor) break;      // gap in the acked run
-      if (pending.has(offset)) break;    // still in flight, cannot pass it
-      highest = offset;
-      cursor = offset + 1n;
+    for (let cursor = lowWater; set.has(cursor); cursor += 1n) {
+      highest = cursor;
     }
 
     if (highest === null) return;
 
+    const nextOffset = highest + 1n;
+
     const consumer = await this.getConsumer();
     await consumer.commitOffsets([
-      { topic, partition, offset: (highest + 1n).toString() },
+      { topic, partition, offset: nextOffset.toString() },
     ]);
 
-    // Everything at or below the committed point is durable; drop it.
-    for (const offset of sorted) {
+    // Everything at or below the committed point is durable. Drop it, and move
+    // the mark forward so the next walk starts where this one stopped.
+    for (const offset of [...set]) {
       if (offset <= highest) set.delete(offset);
     }
+    this.lowWaterMark.set(key, nextOffset);
   }
 
   /** Total consumer lag across a topic's partitions. */

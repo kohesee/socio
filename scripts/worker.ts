@@ -1,0 +1,111 @@
+/**
+ * Pipeline worker.
+ *
+ *   npm run worker              run continuously
+ *   npm run worker -- --once    run a single tick and exit
+ *   npm run worker -- --bootstrap
+ *                               drain the whole backlog, then analyse once.
+ *                               Use this after seeding a fresh corpus.
+ *   npm run worker -- --only collect,nlp
+ *
+ * Holds the service role key, so it is the only process that writes to the
+ * corpus and the analytical tables. See lib/supabase/admin.ts.
+ */
+
+import { config as loadEnv } from "dotenv";
+import { type TickSummary, createContext, runBootstrap, runForever, runTick } from "@/lib/pipeline/run";
+
+// .env.local wins over .env, matching Next.js precedence so the worker and the
+// app never disagree about which database they are talking to.
+loadEnv({ path: ".env.local" });
+loadEnv({ path: ".env" });
+
+function parseArgs(argv: string[]): {
+  once: boolean;
+  bootstrap: boolean;
+  only?: string[];
+  intervalMs: number;
+} {
+  const once = argv.includes("--once");
+  const bootstrap = argv.includes("--bootstrap");
+
+  const onlyIndex = argv.indexOf("--only");
+  const only =
+    onlyIndex !== -1 && argv[onlyIndex + 1]
+      ? argv[onlyIndex + 1].split(",").map((s) => s.trim()).filter(Boolean)
+      : undefined;
+
+  const tickSeconds = Number.parseInt(process.env.PIPELINE_TICK_SECONDS ?? "", 10);
+
+  return {
+    once,
+    bootstrap,
+    only,
+    intervalMs: (Number.isFinite(tickSeconds) && tickSeconds > 0 ? tickSeconds : 20) * 1000,
+  };
+}
+
+function timestamp(): string {
+  return new Date().toISOString().slice(11, 23);
+}
+
+function report(summary: TickSummary, heading: string): void {
+  console.log(`\n${"─".repeat(72)}`);
+  console.log(`${heading} in ${(summary.durationMs / 1000).toFixed(1)}s\n`);
+  for (const stage of summary.stages) {
+    const status = stage.error ? "FAILED" : stage.skipped ? "skipped" : "ok";
+    console.log(
+      `  ${stage.name.padEnd(10)} ${status.padEnd(8)} ` +
+        `${String(stage.processed).padStart(5)} processed  ` +
+        `${String(stage.failed).padStart(3)} failed` +
+        (stage.error ? `\n             ${stage.error}` : ""),
+    );
+  }
+  console.log("─".repeat(72));
+}
+
+async function main(): Promise<void> {
+  const { once, bootstrap, only, intervalMs } = parseArgs(process.argv.slice(2));
+
+  const context = createContext({
+    log: (message) => console.log(`${timestamp()} ${message}`),
+  });
+
+  if (bootstrap) {
+    const summary = await runBootstrap(context);
+    report(summary, "Bootstrap finished");
+    process.exit(summary.stages.some((s) => s.error) ? 1 : 0);
+  }
+
+  if (once) {
+    const summary = await runTick(context, { only });
+    report(summary, "Tick finished");
+
+    // Non-zero exit when any stage threw, so CI and shell scripts can react.
+    process.exit(summary.stages.some((s) => s.error) ? 1 : 0);
+  }
+
+  // Graceful shutdown: let the in-flight tick finish rather than leaving queue
+  // messages claimed until their lease expires.
+  const controller = new AbortController();
+  let shuttingDown = false;
+
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.on(signal, () => {
+      if (shuttingDown) {
+        console.log("\nForced exit.");
+        process.exit(1);
+      }
+      shuttingDown = true;
+      console.log(`\n${signal} received — finishing the current tick, press again to force.`);
+      controller.abort();
+    });
+  }
+
+  await runForever(context, { intervalMs, signal: controller.signal });
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

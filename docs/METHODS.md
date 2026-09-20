@@ -1,0 +1,332 @@
+# Methods
+
+The algorithms behind each analytical claim, with the reasoning and the
+references. Written to be defensible in a viva: for every number the dashboard
+shows, this document says what it measures, how, and what it does not mean.
+
+---
+
+## 1 · Tokenisation
+
+`src/lib/nlp/tokenize.ts`
+
+Unicode-aware (`\p{L}`), so Devanagari, Tamil and Telugu text tokenises rather
+than vanishing — the specification asks for regional language analysis.
+
+Three decisions worth defending:
+
+**Hashtags survive, with the `#` stripped but the fact recorded.** In grassroots
+discourse a hashtag frequently *is* the coinage being tracked. Merging
+`#farmerprotest` into the ordinary word loses that it was minted as a tag.
+
+**`@`-handles are dropped entirely.** They identify individuals, and the ethical
+controls rule out building a picture of any private person.
+
+**No stemming.** Semantic drift is measured on surface forms. A stemmer would
+collapse `movement` and `movements` into one vector whose drift is the average of
+two possibly divergent senses.
+
+### Stopwords
+
+Three lists, kept separate because they answer different questions.
+
+- `ENGLISH_STOPWORDS` — ordinary function words.
+- `REGISTER_MARKERS` — `nobody`, `since`, `already`, `gone`. These carry no
+  subject content but distribute very unevenly between formal and informal
+  writing. The log-odds estimator in the lexicon stage is doing its job when it
+  ranks them highly, which is exactly the problem: a list titled "emerging public
+  vocabulary" topped by `every` and `nothing` is a true finding about English
+  registers and a useless one about what the public is discussing.
+- `GOVERNMENT_BOILERPLATE` — `hereby`, `pursuant`, `aforesaid`. **Opt-in.**
+  Keep it when profiling how the state speaks (it is the fingerprint of the
+  register); drop it when comparing registers (it swamps the comparison).
+
+---
+
+## 2 · TF-IDF
+
+`src/lib/nlp/tfidf.ts`
+
+Smoothed IDF, `log((1 + N) / (1 + df)) + 1` — the scikit-learn convention. The
+smoothing matters because the corpus is streamed: a term appearing in every
+document so far would otherwise get IDF 0 and vanish, then reappear with weight
+the moment one more document arrives without it.
+
+Sublinear TF (`1 + log(tf)`) and L2 row normalisation. Without normalisation,
+long documents dominate every similarity computation purely by being long.
+
+---
+
+## 3 · Sentiment
+
+`src/lib/nlp/sentiment.ts`
+
+A VADER-style rule scorer: valence lexicon, intensifier multipliers, negation
+within a three-token window, damping factor −0.74 on negation (flipping a valence
+weakens it — "not good" is mildly negative, not strongly). Compound score squashed
+to [−1, 1] by `x / √(x² + 15)`.
+
+Scored on **raw text, not filtered tokens**, because negations and intensifiers
+are precisely the function words a stopword filter removes — and dropping them
+inverts the reading of "not a good outcome".
+
+The lexicon deliberately excludes political identity terms. Several off-the-shelf
+lexicons score `protest` and `activist` as inherently negative, which would bake a
+political judgement into an instrument the specification requires to be
+descriptive.
+
+### What it does not measure
+
+It scores the affective colouring of the *wording*, not the speaker's stance, and
+it has no idea what sarcasm is. Official communication is written to sound
+positive, so state text reliably scores higher than grassroots text about the
+identical event. **That gap is an artefact of register, not of sentiment**, which
+is why the platform reports the two series separately and never subtracts them.
+
+Aggregates carry a standard error. A daily figure over nine posts is not the same
+kind of number as one over nine hundred.
+
+---
+
+## 4 · Dynamic topic modelling
+
+`src/lib/nlp/topics.ts`, `src/lib/pipeline/stages/topics.ts`
+
+### NMF over LDA
+
+Non-negative matrix factorisation decomposes the TF-IDF matrix V (docs × terms)
+into W (docs × k) and H (k × terms) with V ≈ W·H, via Lee & Seung multiplicative
+updates. Non-negativity is what makes the output readable: a topic is always a
+list of words that belong together, never words subtracted from each other.
+
+LDA is the more common choice and is generative, which is a real advantage. It
+is not used here because its Gibbs sampler converges slowly on the short, noisy
+documents that dominate this corpus, and because it is stochastic between runs in
+a way that makes topic identity unstable. NMF on TF-IDF is deterministic given a
+seed and converges in a few hundred iterations.
+
+Every product in the update is ordered to avoid materialising the dense
+docs × terms reconstruction: `WᵀW` and `HHᵀ` are both k × k, so the large
+dimension is only ever touched through V's sparse rows.
+
+### What makes it *dynamic*
+
+The corpus is cut into weekly windows and each is factorised independently. A
+topic that persists comes back with different axes, a different index and often a
+different label, so identity has to be re-established.
+
+`matchToStoredTopics()` compares each freshly fitted topic against the **stored**
+topic-term distributions by cosine similarity, greedily assigning above a
+threshold. A match inherits that topic's row and its accumulated timeline;
+anything unmatched is a genuinely new topic. Topics with no documents for three
+consecutive windows retire — topic death matters as much as topic birth.
+
+Blei & Lafferty's Dynamic Topic Model chains the priors instead, which is more
+principled and assumes topics evolve smoothly. That assumption is wrong for this
+corpus, where the interesting events are precisely the abrupt appearances of
+vocabulary that did not exist the week before.
+
+### Coherence
+
+NPMI (Bouma 2009; Lau et al. 2014) over document co-occurrence. Approaches +1 for
+tightly co-occurring word sets, falls towards 0 or below for statistical
+artefacts. A pair that never co-occurs scores −1 rather than 0 — treating it as 0
+would flatter junk topics.
+
+Negative coherence is surfaced in the UI in warning colour, because a topic whose
+words never appear together is not a theme.
+
+---
+
+## 5 · Semantic drift
+
+`src/lib/nlp/embeddings.ts`, `src/lib/nlp/linalg.ts`
+
+The most involved method here, and the one most able to mislead.
+
+### The construction
+
+Levy & Goldberg (2014) for the embeddings, Hamilton, Leskovec & Jurafsky (2016)
+for the across-time alignment.
+
+1. **Co-occurrence.** Per window, count how often each word appears near each
+   other word, within a symmetric 5-token window, weighted by 1/distance
+   (GloVe's harmonic weighting). Windows are **sentence-bounded** — a context
+   window must not reach across a full stop, or the vectors pick up spurious
+   associations between the end of one thought and the start of the next.
+
+2. **PPMI.** Reweight as positive pointwise mutual information, so "appears near"
+   means "appears near more than chance predicts". Shifted by log k (equivalent
+   to negative sampling with k samples) and clipped at zero, which suppresses the
+   long tail of weak associations and makes the matrix sparse enough for a fast
+   solver. Context distributional smoothing at α = 0.75 flattens the context
+   marginal, stopping rare context words from receiving implausibly high PMI
+   purely because their denominators are small.
+
+3. **Truncated SVD.** Randomised SVD (Halko, Martinsson & Tropp 2011) to 256
+   dimensions, with two power iterations — PPMI matrices have a slowly decaying
+   spectrum, so two is the floor for a usable basis. Rows scaled by Σ^0.5 rather
+   than Σ: Levy & Goldberg found the symmetric square-root scaling gives markedly
+   better similarity behaviour, because it stops the leading, largely
+   frequency-driven components from dominating every cosine.
+
+4. **Procrustes alignment.** Each window's SVD picks its axes freely, so
+   unaligned windows would report enormous "drift" for every word caused entirely
+   by the decomposition. `orthogonalProcrustes(A, B)` finds the rotation R
+   minimising ‖A·R − B‖_F via R = U·Vᵀ where U·Σ·Vᵀ = SVD(AᵀB), fitted on the
+   vocabulary the two windows share. Below 50 shared anchors the function
+   **refuses** rather than returning a plausible-looking wrong answer.
+
+### The measure: local neighbourhood, not global cosine
+
+This is the decision that makes the detector work, and it was arrived at by
+watching the global measure fail.
+
+A truncated SVD's leading components encode frequency and broad topical position,
+not fine-grained sense. A term used sixty times a window sits in the dense,
+high-frequency region in both windows, so even a complete change of sense moves
+it only slightly in global cosine terms. Meanwhile a term used eleven times has a
+vector determined by eleven contexts, and re-drawing eleven more moves it a long
+way for reasons that are pure sampling noise.
+
+Measured on this project's own test corpus, with a sense flip planted on
+`gateway`:
+
+| Measure | `gateway` score | Rank |
+| --- | --- | --- |
+| Global cosine distance | 0.061 | 83rd of 169 |
+| Local neighbourhood | 0.948 | **1st of 169** |
+
+The top of the global ranking was entirely low-frequency noise. The local measure
+(Hamilton et al. §4) instead asks: *has this word changed the company it keeps?*
+Take the union of its nearest neighbours in both windows, build a vector of its
+similarity to each of them within each window, and compare those two vectors.
+
+It has a second useful property: because it only ever compares similarities
+*within* a single window, it does not depend on the two spaces being aligned, so
+the reported number does not inherit alignment error.
+
+### Guards
+
+- A term must occur ≥ 10 times in **both** windows.
+- The embedding vocabulary is deliberately wider than the reporting threshold
+  (min count 5 vs report at 10), because every additional common word is a usable
+  Procrustes anchor even though nobody will ask whether `district` drifted.
+- Each window needs ≥ 40 documents.
+- Combined occurrences under 30 are graded *low evidence* in the UI.
+- Every detection stores the collocate lists that are the actual evidence.
+- Nothing is marked validated until a researcher signs off.
+
+### What a high score does not mean
+
+That the word's dictionary meaning changed. A term can score highly because the
+*topic* it appears in shifted — a word tied to one news event looks like it
+drifted when the event ends. Separating semantic change from topical churn
+requires reading the documents. That is what validation is for.
+
+---
+
+## 6 · Narrative gap
+
+`src/lib/nlp/metrics.ts`
+
+### Jensen-Shannon divergence
+
+The headline metric: how differently do the two registers distribute their
+vocabulary? Computed in base 2, so it is bounded in [0, 1] and interpretable
+without reference to the corpus — 0 means identical usage, 1 means no shared
+vocabulary.
+
+JS rather than KL because KL is asymmetric and undefined wherever one
+distribution has mass and the other has none, which for two registers of
+discourse is most of the vocabulary.
+
+**Unigrams only.** The lexicon stage indexes bigrams as well, and should — many
+grassroots coinages are two words. But bigrams are catastrophic for a
+distributional divergence: the bigram vocabulary is enormous, nearly every bigram
+occurs once, and essentially none is shared between registers that phrase things
+differently. Including them pins the divergence near its ceiling regardless of how
+much vocabulary the registers actually share.
+
+### Per-term: log-odds with an informative prior
+
+Monroe, Colaresi & Quinn (2008). The right tool for "which words distinguish these
+two groups". Raw frequency differences are dominated by common words; plain
+log-odds are dominated by rare ones. This estimator regularises towards the
+combined corpus and divides by its own standard error, giving a z-score:
+|z| > 1.96 is the conventional 5% threshold.
+
+Used by the lexicon stage to decide what counts as distinctively public
+vocabulary, with grassroots as group A so positive z means "distinctively public".
+
+### Crossings
+
+A term is marked adopted when it was established as public vocabulary in an
+**earlier** window and then occurs at least 5 times in official communication in a
+later one. Both conditions matter: without the earlier-window requirement, a word
+that entered the corpus in both registers at once would be recorded as a
+grassroots coinage the state adopted — a crossing that never happened.
+
+---
+
+## 7 · Statistics
+
+`src/lib/nlp/metrics.ts`
+
+**Pearson correlation** with a two-tailed t-test. The p-value comes from the
+regularised incomplete beta function via the Numerical Recipes §6.4 continued
+fraction, accurate to ~1e-10.
+
+**Cross-correlation** across ±14 lags, so "grassroots language moves before
+official language" becomes testable rather than assertable: correlate at several
+day offsets and see which maximises the relationship. The hypothesis engine
+reports whether the stated lag is where the relationship actually peaks, or
+whether the hypothesis picked a lag that happens to flatter it.
+
+**Caveat, stated in the UI as well as here.** Both series in any test are daily
+aggregates of the same corpus. They are autocorrelated, which inflates apparent
+significance, and they are not independent measurements. p-values here are a
+screen for which hypotheses deserve a proper look, not evidence.
+
+**Burst detection** for alerts: z-score against a trailing baseline, with a
+minimum baseline standard deviation so a series flat at zero does not report an
+infinite z on its first observation.
+
+**Time decay** for lexicon popularity: exponential with a 30-day half-life,
+because the question `popularity_score` answers is "what are people saying now".
+
+---
+
+## 8 · Linear algebra
+
+`src/lib/nlp/linalg.ts`
+
+Written out rather than imported. The matrices are small (a few thousand rows,
+256 columns) and a numerical dependency shipping a WASM blob is a worse trade
+than 300 lines of transparent arithmetic — particularly for a project whose
+examiners will ask how semantic drift is computed.
+
+| Routine | Method | Note |
+| --- | --- | --- |
+| Truncated SVD | Randomised (Halko et al. 2011) | Seeded; two power iterations |
+| Symmetric eigen | Cyclic Jacobi | Unconditionally stable on symmetric input |
+| Small SVD | Via eigendecomposition of AᵀA | Squaring costs ~half the digits; acceptable because it runs only on the tiny d×d Procrustes matrix where singular values are O(1) |
+| Orthonormalisation | Modified Gram-Schmidt | Classical loses orthogonality badly on the near-dependent columns that sketch matrices become after a power iteration |
+| Procrustes | R = U·Vᵀ from SVD(AᵀB) | |
+
+The PRNG is seeded `mulberry32`. Two runs over the same corpus produce the same
+embedding space; without that, drift scores would wobble between runs for reasons
+unrelated to the language.
+
+---
+
+## References
+
+- Bouma, G. (2009). *Normalized (Pointwise) Mutual Information in Collocation Extraction.*
+- Halko, N., Martinsson, P.-G., & Tropp, J. (2011). *Finding Structure with Randomness.* SIAM Review 53(2).
+- Hamilton, W., Leskovec, J., & Jurafsky, D. (2016). *Diachronic Word Embeddings Reveal Statistical Laws of Semantic Change.* ACL.
+- Hutto, C., & Gilbert, E. (2014). *VADER: A Parsimonious Rule-based Model for Sentiment Analysis of Social Media Text.* ICWSM.
+- Lau, J. H., Newman, D., & Baldwin, T. (2014). *Machine Reading Tea Leaves: Automatically Evaluating Topic Coherence.* EACL.
+- Lee, D., & Seung, H. (2001). *Algorithms for Non-negative Matrix Factorization.* NIPS.
+- Levy, O., & Goldberg, Y. (2014). *Neural Word Embedding as Implicit Matrix Factorization.* NIPS.
+- Monroe, B., Colaresi, M., & Quinn, K. (2008). *Fightin' Words: Lexical Feature Selection for Identifying Content of Political Conflict.* Political Analysis 16(4).

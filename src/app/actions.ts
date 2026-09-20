@@ -1,0 +1,255 @@
+"use server";
+
+/**
+ * Server actions — the researcher's write path.
+ *
+ * Every action here goes through the *user-scoped* client, so RLS decides what
+ * is permitted. None of them uses the service role. That is what makes the
+ * policies in migration 13 load-bearing rather than decorative: a researcher
+ * can validate a shift and acknowledge an alert because a policy says so, and
+ * cannot touch the corpus or the model output because no policy allows it.
+ */
+
+import { revalidatePath } from "next/cache";
+import { createClient } from "@/lib/supabase/server";
+import { getCurrentUser, recordAudit } from "@/lib/auth";
+import { crossCorrelation, pearsonCorrelation } from "@/lib/nlp/metrics";
+import type { AnalyticsPoint } from "@/lib/supabase/types";
+
+export interface ActionResult {
+  ok: boolean;
+  message: string;
+}
+
+/**
+ * Mark a detected semantic shift as reviewed by the signed-in researcher.
+ *
+ * This is the platform's human-in-the-loop control. The researcher is agreeing
+ * that they have read the underlying documents and that the shift is real —
+ * which is why the action deliberately cannot alter the score, only attest to it.
+ */
+export async function validateShift(shiftId: string): Promise<ActionResult> {
+  const user = await getCurrentUser();
+  if (!user?.researcher) {
+    return { ok: false, message: "You must be a registered researcher to validate a finding." };
+  }
+
+  const supabase = await createClient();
+
+  const { error } = await supabase
+    .from("semantic_shift_analysis")
+    .update({
+      validated_by: user.researcher.researcher_id,
+      validated_at: new Date().toISOString(),
+    })
+    .eq("shift_id", shiftId);
+
+  if (error) {
+    return { ok: false, message: `Could not record validation: ${error.message}` };
+  }
+
+  await recordAudit("validate_shift", "semantic_shift_analysis", shiftId);
+  revalidatePath("/drift");
+  revalidatePath("/");
+
+  return { ok: true, message: "Validation recorded." };
+}
+
+/** Withdraw a validation — a researcher may reconsider. */
+export async function revokeShiftValidation(shiftId: string): Promise<ActionResult> {
+  const user = await getCurrentUser();
+  if (!user?.researcher) {
+    return { ok: false, message: "You must be a registered researcher." };
+  }
+
+  const supabase = await createClient();
+
+  const { error } = await supabase
+    .from("semantic_shift_analysis")
+    .update({ validated_by: null, validated_at: null })
+    .eq("shift_id", shiftId)
+    // Only the researcher who signed off may withdraw it. Reviewing someone
+    // else's attestation away is a different act and needs a different control.
+    .eq("validated_by", user.researcher.researcher_id);
+
+  if (error) {
+    return { ok: false, message: `Could not withdraw validation: ${error.message}` };
+  }
+
+  await recordAudit("revoke_shift_validation", "semantic_shift_analysis", shiftId);
+  revalidatePath("/drift");
+
+  return { ok: true, message: "Validation withdrawn." };
+}
+
+export async function acknowledgeAlert(alertId: string): Promise<ActionResult> {
+  const user = await getCurrentUser();
+  if (!user?.researcher) {
+    return { ok: false, message: "You must be a registered researcher." };
+  }
+
+  const supabase = await createClient();
+
+  const { error } = await supabase
+    .from("real_time_alert")
+    .update({
+      acknowledged_by: user.researcher.researcher_id,
+      acknowledged_at: new Date().toISOString(),
+    })
+    .eq("alert_id", alertId);
+
+  if (error) {
+    return { ok: false, message: `Could not acknowledge: ${error.message}` };
+  }
+
+  await recordAudit("acknowledge_alert", "real_time_alert", alertId);
+  revalidatePath("/");
+  revalidatePath("/streams");
+
+  return { ok: true, message: "Alert acknowledged." };
+}
+
+/**
+ * Test a hypothesis against the platform's own metric series.
+ *
+ * Correlates the two named series at the hypothesis's stated lag, records the
+ * result, and returns it. Runs are append-only — a hypothesis cannot be quietly
+ * re-tested until it passes, because every attempt is on the record.
+ *
+ * Two honest limitations, reported alongside the number rather than buried:
+ * daily metric series derived from one corpus are autocorrelated, which inflates
+ * apparent significance; and both series are measurements of the same documents,
+ * so a correlation between them is association within one observation rather
+ * than agreement between two independent ones.
+ */
+export async function runHypothesis(hypothesisId: string): Promise<
+  ActionResult & {
+    correlation?: number;
+    pValue?: number;
+    sampleSize?: number;
+    bestLag?: number;
+  }
+> {
+  const user = await getCurrentUser();
+  if (!user?.researcher) {
+    return { ok: false, message: "You must be a registered researcher to run an experiment." };
+  }
+
+  const supabase = await createClient();
+
+  const { data: hypothesis, error: readError } = await supabase
+    .from("research_hypothesis")
+    .select("*")
+    .eq("hypothesis_id", hypothesisId)
+    .maybeSingle();
+
+  if (readError || !hypothesis) {
+    return { ok: false, message: "Hypothesis not found." };
+  }
+
+  const { data: points, error: seriesError } = await supabase
+    .from("digital_ethnography_analytics")
+    .select("metric_name, metric_value, analysis_date, sample_size")
+    .in("metric_name", [hypothesis.metric_a, hypothesis.metric_b])
+    .is("dimension", null)
+    .order("analysis_date", { ascending: true });
+
+  if (seriesError) {
+    return { ok: false, message: `Could not read metric series: ${seriesError.message}` };
+  }
+
+  const byMetric = new Map<string, Map<string, number>>();
+  for (const point of (points ?? []) as AnalyticsPoint[]) {
+    const bucket = byMetric.get(point.metric_name) ?? new Map<string, number>();
+    bucket.set(point.analysis_date, point.metric_value);
+    byMetric.set(point.metric_name, bucket);
+  }
+
+  const seriesA = byMetric.get(hypothesis.metric_a);
+  const seriesB = byMetric.get(hypothesis.metric_b);
+
+  if (!seriesA || !seriesB) {
+    const missing = !seriesA ? hypothesis.metric_a : hypothesis.metric_b;
+    return {
+      ok: false,
+      message: `No data recorded for "${missing}". Run the pipeline's metrics stage first.`,
+    };
+  }
+
+  // Align on the dates both series cover, applying the hypothesis's lag: B is
+  // read `lag_days` after A, which is how "grassroots moves first" is tested.
+  const dates = [...seriesA.keys()].sort();
+  const valuesA: number[] = [];
+  const valuesB: number[] = [];
+
+  for (const date of dates) {
+    const a = seriesA.get(date);
+    if (a === undefined) continue;
+
+    const laggedDate = new Date(new Date(date).getTime() + hypothesis.lag_days * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+
+    const b = seriesB.get(laggedDate);
+    if (b === undefined) continue;
+
+    valuesA.push(a);
+    valuesB.push(b);
+  }
+
+  if (valuesA.length < 3) {
+    return {
+      ok: false,
+      message:
+        `Only ${valuesA.length} paired observations at a ${hypothesis.lag_days}-day lag. ` +
+        `At least 3 are needed, and far more before a correlation means anything.`,
+    };
+  }
+
+  const result = pearsonCorrelation(valuesA, valuesB);
+
+  // Also scan neighbouring lags, so the researcher can see whether the stated
+  // lag is where the relationship actually peaks — or whether the hypothesis
+  // picked a lag that happens to flatter it.
+  const scan = crossCorrelation(valuesA, valuesB, Math.min(7, Math.floor(valuesA.length / 3)));
+  const best = scan.reduce(
+    (strongest, candidate) =>
+      Math.abs(candidate.correlation) > Math.abs(strongest.correlation) ? candidate : strongest,
+    { lag: 0, correlation: 0, pValue: 1, n: 0 },
+  );
+
+  const { error: writeError } = await supabase.from("hypothesis_run").insert({
+    hypothesis_id: hypothesisId,
+    correlation: result.coefficient,
+    sample_size: result.n,
+    window_start: dates[0],
+    window_end: dates[dates.length - 1],
+    p_value: result.pValue,
+    run_by: user.researcher.researcher_id,
+  });
+
+  if (writeError) {
+    return { ok: false, message: `Could not record the run: ${writeError.message}` };
+  }
+
+  await recordAudit("run_hypothesis", "research_hypothesis", hypothesisId, {
+    correlation: result.coefficient,
+    p_value: result.pValue,
+    n: result.n,
+  });
+
+  revalidatePath("/");
+
+  return {
+    ok: true,
+    message:
+      `r = ${result.coefficient.toFixed(3)}, p = ${result.pValue.toFixed(3)}, n = ${result.n}. ` +
+      (Math.abs(best.correlation) > Math.abs(result.coefficient) + 0.05
+        ? `The relationship is stronger at a ${best.lag}-day lag (r = ${best.correlation.toFixed(3)}).`
+        : `This is the strongest lag in the ±${Math.min(7, Math.floor(valuesA.length / 3))}-day range scanned.`),
+    correlation: result.coefficient,
+    pValue: result.pValue,
+    sampleSize: result.n,
+    bestLag: best.lag,
+  };
+}

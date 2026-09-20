@@ -1,2 +1,46 @@
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# next.js
+/.next/
+/out/
+next-env.d.ts
+*.tsbuildinfo
+
+# production
+/build
+
+# env
+.env
+.env*.local
+!.env.example
+
+# supabase
+/supabase/.temp
+/supabase/.branches
+
+# misc
+.DS_Store
+*.pem
+/coverage
+
+# logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# editor
+.vscode/*
+!.vscode/extensions.json
+.idea
+
+# local pipeline artifacts
+/.cache
+/data/snapshots
+
+# source reference material (kept local, as originally configured)
 /live_digital_ethnography_mockup.html
 /VIT-IND-13.docx

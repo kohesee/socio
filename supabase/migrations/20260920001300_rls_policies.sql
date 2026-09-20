@@ -34,6 +34,7 @@ alter table public.digital_ethnography_analytics enable row level security;
 alter table public.research_hypothesis           enable row level security;
 alter table public.hypothesis_run                enable row level security;
 alter table public.research_audit_log            enable row level security;
+alter table public.topic_register_vocabulary    enable row level security;
 
 -- ----------------------------------------------------------------------------
 -- Helper: is the caller a registered, active researcher?
@@ -277,3 +278,74 @@ revoke all on function public.dequeue_ingestion_batch(text, integer, integer) fr
 revoke all on function public.complete_ingestion_message(bigint, boolean, text) from public, anon, authenticated;
 grant execute on function public.dequeue_ingestion_batch(text, integer, integer) to service_role;
 grant execute on function public.complete_ingestion_message(bigint, boolean, text) to service_role;
+
+-- ----------------------------------------------------------------------------
+-- Structural guard: no table may carry policies without RLS enabled
+--
+-- A policy on a table whose RLS is switched off does nothing at all. The table
+-- stays world-readable through the Data API, while every indication in the
+-- schema says otherwise — the policy sits right there in pg_policy, so an audit
+-- that greps for policies finds one and moves on.
+--
+-- This is not hypothetical. `topic_register_vocabulary` shipped in exactly that
+-- state: the read policy was added, the ALTER that enables RLS was not, and an
+-- anonymous request carrying only the publishable key returned its contents.
+-- The tables beside it correctly returned nothing, which is what made the gap
+-- invisible in casual testing.
+--
+-- Failing the migration is the right severity. A permission gap reaching
+-- production costs far more than a deploy that stops.
+-- ----------------------------------------------------------------------------
+do $guard$
+declare
+  unprotected text;
+begin
+  select string_agg(c.relname, ', ' order by c.relname)
+  into unprotected
+  from pg_class c
+  join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = 'public'
+    and c.relkind = 'r'
+    and not c.relrowsecurity
+    and exists (select 1 from pg_policy p where p.polrelid = c.oid);
+
+  if unprotected is not null then
+    raise exception
+      'Row level security is disabled on table(s) that define policies: %. The '
+      'policies have no effect and the data is readable by anon. Add: '
+      'alter table public.<table> enable row level security;', unprotected;
+  end if;
+end;
+$guard$;
+
+-- ----------------------------------------------------------------------------
+-- Structural guard: every public table must be accounted for
+--
+-- A new table added without either a policy or a deliberate lock-down is a
+-- silent hole with the same failure mode as above: nothing looks wrong. Tables
+-- intentionally unreachable through the Data API are listed here, so adding one
+-- is a decision somebody had to write down.
+-- ----------------------------------------------------------------------------
+do $guard$
+declare
+  unmanaged text;
+  -- RLS enabled with no policies: reachable only by the service role. The
+  -- ingestion queue is machine-only by design.
+  intentionally_locked text[] := array['ingestion_queue'];
+begin
+  select string_agg(c.relname, ', ' order by c.relname)
+  into unmanaged
+  from pg_class c
+  join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = 'public'
+    and c.relkind = 'r'
+    and not c.relrowsecurity
+    and not (c.relname = any(intentionally_locked));
+
+  if unmanaged is not null then
+    raise exception
+      'Table(s) without row level security: %. Enable it, then either add a '
+      'policy or list the table in intentionally_locked here.', unmanaged;
+  end if;
+end;
+$guard$;

@@ -193,6 +193,50 @@ async function main(): Promise<void> {
     }
   }
 
+  // ── No analytical table may be readable without a session ────────────────
+  //
+  // The migration guards this structurally, but a policy can also be written
+  // permissively by accident. This checks the actual HTTP surface with nothing
+  // but the publishable key — which is what an attacker has, since it ships in
+  // the browser bundle.
+  //
+  // `topic_register_vocabulary` is listed first because it shipped readable:
+  // the policy was added and the ALTER that enables RLS was not, so the policy
+  // had no effect and anonymous requests returned rows.
+  const PROTECTED_TABLES = [
+    "topic_register_vocabulary",
+    "digital_content_master",
+    "grassroot_lexicon_master",
+    "semantic_shift_analysis",
+    "topic_master",
+    "cultural_knowledge_node",
+    "researcher_master",
+    "ingestion_queue",
+    "digital_ethnography_analytics",
+  ];
+
+  for (const table of PROTECTED_TABLES) {
+    const response = await fetch(
+      `${url}/rest/v1/${table}?select=*&limit=1`,
+      { headers: { apikey: anonKey } },
+    );
+
+    // A 401/403 is fine; so is 200 with an empty array, which is what RLS
+    // produces for a role no policy admits.
+    let leaked = false;
+    if (response.ok) {
+      const body = await response.json().catch(() => []);
+      leaked = Array.isArray(body) && body.length > 0;
+    }
+
+    if (leaked) {
+      console.log(`  FAIL  ${`anon read ${table}`.padEnd(24)} returned rows without a session`);
+      failures++;
+    } else {
+      console.log(`  ok    ${`anon read ${table}`.padEnd(24)} refused`);
+    }
+  }
+
   // ── Unauthenticated access must be refused ────────────────────────────────
   const anonymous = await fetch(`${BASE_URL}/`, { redirect: "manual" });
   const redirectsToLogin =

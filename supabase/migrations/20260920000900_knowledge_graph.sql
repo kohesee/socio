@@ -204,3 +204,84 @@ comment on function public.recompute_node_centrality is
 
 revoke all on function public.recompute_node_centrality() from public, anon, authenticated;
 grant execute on function public.recompute_node_centrality() to service_role;
+
+-- ----------------------------------------------------------------------------
+-- Additive edge merge
+--
+-- The NLP stage processes the corpus in batches, and an edge between two
+-- concepts is normally seen in many of them. Writing those batches through
+-- PostgREST's upsert replaced the row each time, so every field was whatever
+-- the last batch happened to observe rather than the total across the corpus.
+--
+-- On evidence_count that understated the edge. On the register split it was
+-- worse than an understatement, it was a silent falsification: an edge seen in
+-- forty official documents and then in one public document ended up recorded as
+-- purely public. Because a batch rarely mixes registers, this meant *no edge in
+-- the entire graph* ever carried evidence from both sides — so the graph could
+-- never show a shared concept, and the one thing it exists to show, where the
+-- two registers describe the same thing, was structurally unreachable. The
+-- picture looked plausible throughout, which is what made it worth catching.
+--
+-- The node path already accumulated correctly by reading the previous count
+-- first. Doing that for edges would race between workers, so the accumulation
+-- happens here, in the statement, where the database can make it atomic.
+-- ----------------------------------------------------------------------------
+create or replace function public.merge_knowledge_edges(edges jsonb)
+returns integer
+language plpgsql
+as $$
+declare
+  affected integer;
+begin
+  with input as (
+    select
+      (value ->> 'source_node')::uuid            as source_node,
+      (value ->> 'target_node')::uuid            as target_node,
+      (value ->> 'relationship_type')::public.relationship_type as relationship_type,
+      (value ->> 'confidence')::double precision as confidence,
+      (value ->> 'evidence_count')::integer      as evidence_count,
+      (value ->> 'state_evidence')::integer      as state_evidence,
+      (value ->> 'grassroots_evidence')::integer as grassroots_evidence
+    from jsonb_array_elements(edges)
+  ),
+  -- One row per edge per call. A batch can name the same pair twice and
+  -- ON CONFLICT cannot touch a row twice in one statement, so they are summed
+  -- before the insert rather than left to fail.
+  collapsed as (
+    select
+      source_node,
+      target_node,
+      relationship_type,
+      max(confidence)          as confidence,
+      sum(evidence_count)      as evidence_count,
+      sum(state_evidence)      as state_evidence,
+      sum(grassroots_evidence) as grassroots_evidence
+    from input
+    group by source_node, target_node, relationship_type
+  )
+  insert into public.knowledge_relationship as r (
+    source_node, target_node, relationship_type,
+    confidence, evidence_count, state_evidence, grassroots_evidence
+  )
+  select
+    source_node, target_node, relationship_type,
+    confidence, greatest(evidence_count, 1), state_evidence, grassroots_evidence
+  from collapsed
+  on conflict (source_node, target_node, relationship_type) do update
+  set evidence_count      = r.evidence_count + excluded.evidence_count,
+      state_evidence      = r.state_evidence + excluded.state_evidence,
+      grassroots_evidence = r.grassroots_evidence + excluded.grassroots_evidence,
+      -- Confidence is a property of the strongest observation, not a total.
+      confidence          = greatest(r.confidence, excluded.confidence),
+      updated_at          = now();
+
+  get diagnostics affected = row_count;
+  return affected;
+end;
+$$;
+
+comment on function public.merge_knowledge_edges is
+  'Adds edge evidence to what is already recorded instead of replacing it. Required for an edge to accumulate evidence from both registers across batches.';
+
+revoke all on function public.merge_knowledge_edges(jsonb) from public, anon, authenticated;
+grant execute on function public.merge_knowledge_edges(jsonb) to service_role;

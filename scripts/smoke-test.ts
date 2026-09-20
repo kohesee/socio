@@ -18,6 +18,7 @@
 
 import { config as loadEnv } from "dotenv";
 import { createClient } from "@supabase/supabase-js";
+import { isAdmissiblePhrase } from "@/lib/nlp/phrases";
 
 loadEnv({ path: ".env.local" });
 loadEnv({ path: ".env" });
@@ -46,7 +47,7 @@ const ROUTES: RouteCheck[] = [
   },
   { path: "/streams", expect: ["Live Streams", "Stage log"] },
   { path: "/topics", expect: ["Topic Evolution", "How to read it"] },
-  { path: "/drift", expect: ["Semantic Drift"] },
+  { path: "/drift", expect: ["Semantic Drift", "Was used in", "Now used in"] },
   {
     path: "/narrative-gap",
     expect: [
@@ -54,8 +55,13 @@ const ROUTES: RouteCheck[] = [
       // The per-subject comparison is the page's headline panel; its absence
       // would mean the align stage produced nothing and the page silently fell
       // back to the coarse global rankings.
-      "How each side describes the same subject",
+      "What each side is actually saying",
       "Officials say",
+      // The stated finding, not just the evidence. This panel twice shipped
+      // showing word lists with no conclusion attached, so the assertion is on
+      // a phrase that only appears when a contrast sentence rendered — the
+      // vocabulary alone passing is the exact regression worth catching.
+      "vocabulary on this subject",
     ],
   },
   { path: "/audit", expect: ["Research Audit"] },
@@ -249,6 +255,51 @@ async function main(): Promise<void> {
   } else {
     console.log(`  FAIL  ${"/ (anonymous)".padEnd(24)} was not redirected to /login`);
     failures++;
+  }
+
+  // ── Phrase admissibility ────────────────────────────────────────
+  //
+  // Not an HTTP check, but the same job: every term in the reject list below
+  // reached the knowledge graph as a named concept at some point, and each was
+  // shown on the dashboard as though the platform believed it was a thing
+  // people discuss. The rules excluding them are heuristics over word lists, so
+  // they are exactly what regresses silently when the lists are next edited.
+  //
+  // The keep list matters as much as the reject list: `water supply` is one of
+  // the most important terms in this corpus, and the obvious way to write the
+  // adverb rule — reject anything ending in -ly — deletes it.
+  const PHRASES_KEPT = [
+    "water supply", "family card", "weekly rally", "daily wage", "muster roll",
+    "water storage", "grievance module", "vocational centre", "bypass project",
+    "assembly constituency", "early payment", "reply letter",
+    "commercial vehicles", "toll plaza", "freight traffic",
+    "occupancy certificate", "workforce readiness", "urban development",
+    "highway corridor",
+  ];
+  const PHRASES_REJECTED = [
+    "gateway differently", "account differently", "pressure differently",
+    "detour adds", "adds forty", "buses skip", "autos refuse", "motor runs",
+    "loops forever", "roll shows", "contact please", "cut without",
+    "digging started", "carries freight", "plaza underwent", "congestion near",
+    "letter mentions", "app crashes", "upload fails", "forty minutes",
+    "third week",
+  ];
+
+  const lost = PHRASES_KEPT.filter((t) => !isAdmissiblePhrase(t));
+  const admitted = PHRASES_REJECTED.filter((t) => isAdmissiblePhrase(t));
+
+  if (lost.length === 0 && admitted.length === 0) {
+    console.log(
+      `  ok    ${"phrase rules".padEnd(24)} ${PHRASES_KEPT.length} kept, ${PHRASES_REJECTED.length} rejected`,
+    );
+  } else {
+    for (const t of lost) {
+      console.log(`  FAIL  ${"phrase rules".padEnd(24)} rejected a real phrase: ${t}`);
+    }
+    for (const t of admitted) {
+      console.log(`  FAIL  ${"phrase rules".padEnd(24)} admitted a fragment: ${t}`);
+    }
+    failures += lost.length + admitted.length;
   }
 
   console.log(

@@ -30,6 +30,7 @@ import {
   getTopicEvolution,
 } from "@/lib/queries";
 import { isSimulationMode } from "@/lib/auth";
+import type { DashboardKpi } from "@/lib/supabase/types";
 import { PageExplainer } from "@/components/ui/Explainer";
 
 export const metadata = { title: "Dashboard" };
@@ -60,6 +61,8 @@ export default async function DashboardPage() {
     ]);
 
   const simulated = isSimulationMode();
+
+  const churn = describeTopicChurn(kpi);
 
   const volume = series.get(METRICS.CORPUS_VOLUME) ?? [];
   const narrativeGap = series.get(METRICS.NARRATIVE_GAP) ?? [];
@@ -132,7 +135,15 @@ export default async function DashboardPage() {
         <KpiCard
           label="Active topics"
           value={kpi?.active_topics ?? 0}
-          context="Subjects the model is currently tracking"
+          // "Subjects the model is currently tracking" was a number a reader
+          // could do nothing with — 47 or 74, the next action is the same.
+          // Churn can be acted on: when the model replaces much of its topic
+          // set between windows it has refitted rather than tracked, and
+          // everything comparing one window to the next is comparing different
+          // things. That is a reason to distrust the timeline, so it is said
+          // here rather than left for the reader to infer.
+          tone={churn.unstable ? "warning" : "accent"}
+          context={churn.note}
         />
         <KpiCard
           label="Words shifting"
@@ -287,8 +298,8 @@ export default async function DashboardPage() {
                 <thead>
                   <tr>
                     <th>Term</th>
-                    <th>Previously alongside</th>
-                    <th>Now alongside</th>
+                    <th>Was used in</th>
+                    <th>Now used in</th>
                     <th className="text-right">Score</th>
                   </tr>
                 </thead>
@@ -494,8 +505,60 @@ function ControlItem({ title, detail }: { title: string; detail: string }) {
   );
 }
 
-/** The stored context strings are prefixed for readability in SQL; trim for the table. */
+/**
+ * The named subject from a stored sense string, dropping the collocates.
+ *
+ * The dashboard's drift panel is a summary — it shows where a word moved, and
+ * the Semantic Drift page carries the collocate evidence behind it.
+ */
 function stripPrefix(text: string | null): string {
   if (!text) return "—";
-  return text.replace(/^(Previously appeared alongside|Now appears alongside|Associated with):\s*/, "");
+  const separator = text.indexOf(" · ");
+  return separator === -1 ? text : text.slice(0, separator);
+}
+
+/**
+ * Turn the topic count into something a reader can act on.
+ *
+ * A bare "Active topics: 47" supports no decision — nothing a researcher does
+ * changes whether it reads 47 or 74. Churn does support one. A dynamic topic
+ * model that replaces a large share of its topic set between windows has
+ * refitted rather than tracked, and when that happens every cross-window
+ * comparison on this dashboard — the evolution river, semantic drift, the
+ * register contrast — is comparing subjects that are not the same subjects.
+ *
+ * A fifth of the topic set turning over in one window is the threshold for
+ * saying so. It is a judgement, not a derived constant, and it is set where a
+ * reader would want the warning rather than where it fires least often.
+ */
+function describeTopicChurn(kpi: DashboardKpi | null): { unstable: boolean; note: string } {
+  if (!kpi || kpi.active_topics === 0) {
+    return { unstable: false, note: "Subjects the model is currently tracking" };
+  }
+
+  const born = kpi.topics_born_latest ?? 0;
+  const retired = kpi.topics_retired_latest ?? 0;
+  const changed = born + retired;
+
+  if (changed === 0) {
+    return {
+      unstable: false,
+      note: "Unchanged in the latest window — safe to compare across time",
+    };
+  }
+
+  const share = changed / kpi.active_topics;
+  const parts = [
+    born > 0 ? `${born} new` : null,
+    retired > 0 ? `${retired} retired` : null,
+  ].filter(Boolean).join(", ");
+
+  if (share >= 0.2) {
+    return {
+      unstable: true,
+      note: `${parts} in the latest window — the topic set is shifting, so treat comparisons across this boundary with care`,
+    };
+  }
+
+  return { unstable: false, note: `${parts} in the latest window — broadly stable` };
 }

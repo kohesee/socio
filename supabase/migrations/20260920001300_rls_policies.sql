@@ -35,6 +35,7 @@ alter table public.research_hypothesis           enable row level security;
 alter table public.hypothesis_run                enable row level security;
 alter table public.research_audit_log            enable row level security;
 alter table public.topic_register_vocabulary    enable row level security;
+alter table public.topic_register_contrast      enable row level security;
 
 -- ----------------------------------------------------------------------------
 -- Helper: is the caller a registered, active researcher?
@@ -127,7 +128,7 @@ declare
     'semantic_shift_analysis', 'embedding_store', 'cultural_knowledge_node',
     'knowledge_relationship', 'stream_processing_log', 'real_time_alert',
     'digital_ethnography_analytics', 'research_hypothesis', 'hypothesis_run',
-    'topic_register_vocabulary'
+    'topic_register_vocabulary', 'topic_register_contrast'
   ];
 begin
   foreach t in array readable loop

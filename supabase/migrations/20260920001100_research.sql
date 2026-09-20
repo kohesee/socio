@@ -120,6 +120,35 @@ comment on table public.hypothesis_run is
 create index hypothesis_run_hypothesis_idx on public.hypothesis_run (hypothesis_id, ran_at desc);
 
 -- ----------------------------------------------------------------------------
+-- The correction, stored alongside the raw result
+--
+-- Every run recorded a correlation and a p-value, and every panel that showed
+-- them carried a footnote saying both were optimistic because the series are
+-- autocorrelated. The footnote was true and useless: it told the reader the
+-- number was untrustworthy without saying how much, so the number got read and
+-- the footnote did not.
+--
+-- These columns replace it with an integer. `effective_n` is how many
+-- independent observations the run was actually worth (Bartlett/Quenouille),
+-- `corrected_p_value` is the p-value recomputed on that, and `verdict` is the
+-- one sentence a reader can act on. The uncorrected pair is kept, because
+-- hiding it would be its own dishonesty.
+-- ----------------------------------------------------------------------------
+alter table public.hypothesis_run
+  add column effective_n       integer check (effective_n >= 0),
+  add column corrected_p_value double precision check (corrected_p_value between 0 and 1),
+  add column verdict           text,
+  add column verdict_kind      text
+    check (verdict_kind in ('unsupported', 'weak', 'worth-a-look', 'insufficient'));
+
+comment on column public.hypothesis_run.effective_n is
+  'Independent observations the paired series were worth after correcting for lag-1 autocorrelation. Always <= sample_size, usually far below it.';
+comment on column public.hypothesis_run.corrected_p_value is
+  'p-value on effective_n degrees of freedom. This is the one the verdict uses; p_value is retained as the uncorrected figure.';
+comment on column public.hypothesis_run.verdict is
+  'What the run supports, stated plainly. Derived from corrected_p_value and the coefficient — never asserts causation.';
+
+-- ----------------------------------------------------------------------------
 -- Research audit log (spec §"Ethical Controls" · provenance tracking)
 -- ----------------------------------------------------------------------------
 create table public.research_audit_log (

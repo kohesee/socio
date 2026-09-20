@@ -22,6 +22,7 @@ import {
 } from "@/lib/nlp/embeddings";
 import { sentences, tokenStrings } from "@/lib/nlp/tokenize";
 import { stopwordsFor } from "@/lib/nlp/stopwords";
+import { type NamedTopic, describeSenseShift } from "@/lib/nlp/sense";
 import type { AuthorType } from "@/lib/supabase/types";
 import {
   type PipelineContext,
@@ -242,13 +243,53 @@ export async function driftStage(
     // last and leave a single row per term where there should be a history.
     const detectionDate = toDateString(currentStart);
 
+    /*
+     * Subjects, for naming the two senses.
+     *
+     * A drift row previously carried only its collocate lists — the evidence
+     * the score came from, and correct, but it left every reader to work out
+     * what the change *was*. Locating each collocate set among the tracked
+     * subjects turns that into something readable ("moved from Road junction to
+     * Portal login") without inventing a gloss. See nlp/sense.ts.
+     */
+    const { data: topicRows } = await context.db
+      .from("topic_master")
+      .select("topic_id, topic_name, top_terms")
+      .is("retired_at", null);
+
+    const namedTopics: NamedTopic[] = (topicRows ?? []).map((row) => ({
+      topicId: row.topic_id,
+      name: row.topic_name,
+      topTerms: (row.top_terms ?? []) as Array<{ term: string; weight: number }>,
+    }));
+
     const shiftRows = flagged.map((measurement) => {
+      const sense = describeSenseShift(
+        measurement.baselineNeighbours,
+        measurement.currentNeighbours,
+        namedTopics,
+      );
+
       return {
         term: measurement.term,
-        // The "meaning" strings are a gloss over the collocates, phrased so
-        // they cannot be mistaken for a definition the platform is asserting.
-        original_context: `Previously appeared alongside: ${measurement.baselineNeighbours.join(", ") || "—"}`,
-        new_context: `Now appears alongside: ${measurement.currentNeighbours.join(", ") || "—"}`,
+        /*
+         * The stated sense, with the collocates that justify it appended.
+         *
+         * Keeping both in one field matters: the sentence is what a reader
+         * acts on, and the word list immediately after it is how they check
+         * whether the sentence is fair. Dropping the collocates would leave a
+         * confident label with nothing visible behind it.
+         */
+        original_context:
+          (sense.before.topicName
+            ? `Used in “${sense.before.topicName}” · `
+            : "No matching subject · ") +
+          (measurement.baselineNeighbours.join(", ") || "—"),
+        new_context:
+          (sense.after.topicName
+            ? `Used in “${sense.after.topicName}” · `
+            : "No matching subject · ") +
+          (measurement.currentNeighbours.join(", ") || "—"),
         shift_score: Number(measurement.score.toFixed(4)),
         detection_date: detectionDate,
         baseline_window_start: toDateString(baselineStart),

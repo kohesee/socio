@@ -328,10 +328,10 @@ function disambiguateLabels(descriptors: TopicDescriptor[]): TopicDescriptor[] {
       return descriptor;
     }
 
-    const used = new Set(descriptor.label.split(" · "));
+    const used = new Set(descriptor.label.toLowerCase().split(/\s+/));
     for (const { term } of descriptor.topTerms) {
       if (used.has(term)) continue;
-      const candidate = `${descriptor.label} · ${term}`;
+      const candidate = `${descriptor.label}, ${term}`;
       if (!seen.has(candidate)) {
         seen.add(candidate);
         return { ...descriptor, label: candidate };
@@ -349,19 +349,47 @@ function disambiguateLabels(descriptors: TopicDescriptor[]): TopicDescriptor[] {
 }
 
 /**
- * Compose a topic label from its leading terms.
+ * Compose a readable topic name from its leading terms.
  *
- * Three words joined by middots. Deliberately mechanical: a label that reads
- * like a sentence invites the reader to treat it as an interpretation the
- * platform is vouching for, and it is not — it is the first three words of a
- * weight vector. The topic's real content is `topTerms`.
+ * Previously this joined the top three terms with middots, producing names like
+ * "connection · commissioned · storage". That is faithful to the model and
+ * unreadable as a name — the reference mockup for this project labels its
+ * topics "Economy", "Identity", "Local Slang", and a reader scanning a table
+ * needs something of that shape to hold onto.
+ *
+ * The mockup's labels were written by a human. This cannot invent one, so it
+ * takes the most defensible readable thing available: the highest-weight term,
+ * plus the next term only when that term adds information rather than repeating
+ * the first. Since topics are fitted on vocabulary both registers share, the
+ * leading term is reliably a subject noun — "water", "road", "portal" — which
+ * is exactly the handle a name needs to be.
+ *
+ * The remaining terms are not discarded. They stay in `topTerms` and the UI
+ * shows them beside the name as context, which keeps the same split the rest of
+ * the platform uses: a short readable claim, with the evidence next to it.
  */
 function buildLabel(topTerms: Array<{ term: string; weight: number }>): string {
   if (topTerms.length === 0) return "(empty topic)";
-  return topTerms
-    .slice(0, 3)
-    .map((t) => t.term)
-    .join(" · ");
+
+  const primary = topTerms[0].term;
+  const secondary = topTerms.slice(1).find((t) => addsInformation(primary, t.term));
+
+  const name = secondary ? `${primary} ${secondary.term}` : primary;
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+/**
+ * Does `candidate` say something `primary` does not?
+ *
+ * Rejects repetition — a term containing the other, or differing only by a
+ * plural — so a name does not come out as "Water water supply".
+ */
+function addsInformation(primary: string, candidate: string): boolean {
+  if (candidate.includes(primary) || primary.includes(candidate)) return false;
+  if (candidate.replace(/s$/, "") === primary.replace(/s$/, "")) return false;
+  // Bigrams already carry two words; pairing two of them reads badly.
+  if (primary.includes(" ") && candidate.includes(" ")) return false;
+  return true;
 }
 
 /**

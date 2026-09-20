@@ -213,13 +213,15 @@ export async function getAdoptedTerms(limit = 25): Promise<GrassrootLexicon[]> {
 }
 
 export async function getHypotheses(): Promise<
-  Array<ResearchHypothesis & { latest_run: { correlation: number; p_value: number | null; sample_size: number; ran_at: string } | null }>
+  Array<ResearchHypothesis & { latest_run: { correlation: number; p_value: number | null; sample_size: number; effective_n: number | null; corrected_p_value: number | null; verdict: string | null; verdict_kind: "unsupported" | "weak" | "worth-a-look" | "insufficient" | null; ran_at: string } | null }>
 > {
   const supabase = await createClient();
 
   const { data, error } = await supabase
     .from("research_hypothesis")
-    .select("*, hypothesis_run(correlation, p_value, sample_size, ran_at)")
+    .select(
+      "*, hypothesis_run(correlation, p_value, sample_size, effective_n, corrected_p_value, verdict, verdict_kind, ran_at)",
+    )
     .order("created_at", { ascending: true });
 
   if (error) {
@@ -227,7 +229,7 @@ export async function getHypotheses(): Promise<
     return [];
   }
 
-  return ((data ?? []) as Array<ResearchHypothesis & { hypothesis_run: Array<{ correlation: number; p_value: number | null; sample_size: number; ran_at: string }> }>)
+  return ((data ?? []) as Array<ResearchHypothesis & { hypothesis_run: Array<{ correlation: number; p_value: number | null; sample_size: number; effective_n: number | null; corrected_p_value: number | null; verdict: string | null; verdict_kind: "unsupported" | "weak" | "worth-a-look" | "insufficient" | null; ran_at: string }> }>)
     .map((row) => {
       const runs = [...(row.hypothesis_run ?? [])].sort((a, b) => b.ran_at.localeCompare(a.ran_at));
       return { ...row, latest_run: runs[0] ?? null };
@@ -296,10 +298,15 @@ export async function getSources(): Promise<
 }
 
 /**
- * Per-topic register vocabulary for the most recent alignment window.
+ * Per-subject register comparison for the most recent alignment window.
  *
- * Returns only topics that have terms on both sides, since a one-sided row has
- * nothing to compare and would imply the other register said nothing.
+ * Returns the stated finding alongside the vocabulary that justifies it, and
+ * orders by how little the two registers share — so the subject most worth a
+ * researcher's attention is first rather than whichever the database returned
+ * first.
+ *
+ * Topics with terms on only one side are dropped: a one-sided row has nothing
+ * to compare and would imply the other register said nothing at all.
  */
 export async function getRegisterComparison(limit = 12): Promise<
   Array<{
@@ -307,11 +314,19 @@ export async function getRegisterComparison(limit = 12): Promise<
     topicName: string;
     stateTerms: Array<{ term: string; distinctiveness: number; occurrences: number }>;
     grassrootsTerms: Array<{ term: string; distinctiveness: number; occurrences: number }>;
+    contrast: {
+      kind: "process-vs-experience" | "formal-vs-personal" | "similar" | "insufficient";
+      summary: string;
+      sharedTerms: number;
+      totalTerms: number;
+      stateDocuments: number;
+      grassrootsDocuments: number;
+    } | null;
   }>
 > {
   const supabase = await createClient();
 
-  // Latest window first; older windows are historical and would duplicate rows.
+  // Latest window only; older ones are history and would duplicate every row.
   const { data: latest } = await supabase
     .from("topic_register_vocabulary")
     .select("window_start")
@@ -321,16 +336,41 @@ export async function getRegisterComparison(limit = 12): Promise<
 
   if (!latest?.window_start) return [];
 
-  const { data, error } = await supabase
-    .from("topic_register_vocabulary")
-    .select("topic_id, register, term, distinctiveness, occurrences, rank, topic_master(topic_name)")
-    .eq("window_start", latest.window_start)
-    .order("rank", { ascending: true });
+  const [vocabularyResult, contrastResult] = await Promise.all([
+    supabase
+      .from("topic_register_vocabulary")
+      .select("topic_id, register, term, distinctiveness, occurrences, topic_master(topic_name)")
+      .eq("window_start", latest.window_start)
+      .order("rank", { ascending: true }),
+    supabase
+      .from("topic_register_contrast")
+      .select("*")
+      .eq("window_start", latest.window_start),
+  ]);
 
-  if (error) {
-    warn("register comparison", error.message);
+  if (vocabularyResult.error) {
+    warn("register comparison", vocabularyResult.error.message);
     return [];
   }
+  if (contrastResult.error) {
+    // The vocabulary is still worth showing without the sentence, so this
+    // degrades rather than failing the panel.
+    warn("register contrast", contrastResult.error.message);
+  }
+
+  const contrastByTopic = new Map(
+    ((contrastResult.data ?? []) as Array<Record<string, unknown>>).map((row) => [
+      row.topic_id as string,
+      {
+        kind: row.contrast_kind as "process-vs-experience" | "formal-vs-personal" | "similar" | "insufficient",
+        summary: row.summary as string,
+        sharedTerms: row.shared_terms as number,
+        totalTerms: row.total_terms as number,
+        stateDocuments: row.state_documents as number,
+        grassrootsDocuments: row.grassroots_documents as number,
+      },
+    ]),
+  );
 
   const byTopic = new Map<
     string,
@@ -342,7 +382,7 @@ export async function getRegisterComparison(limit = 12): Promise<
     }
   >();
 
-  for (const row of (data ?? []) as unknown as Array<{
+  for (const row of (vocabularyResult.data ?? []) as unknown as Array<{
     topic_id: string;
     register: "state" | "grassroots";
     term: string;
@@ -356,7 +396,7 @@ export async function getRegisterComparison(limit = 12): Promise<
       byTopic.get(row.topic_id) ??
       {
         topicId: row.topic_id,
-        topicName: master?.topic_name ?? "(unnamed topic)",
+        topicName: master?.topic_name ?? "(unnamed subject)",
         stateTerms: [],
         grassrootsTerms: [],
       };
@@ -373,5 +413,18 @@ export async function getRegisterComparison(limit = 12): Promise<
 
   return [...byTopic.values()]
     .filter((t) => t.stateTerms.length > 0 && t.grassrootsTerms.length > 0)
+    .map((t) => ({ ...t, contrast: contrastByTopic.get(t.topicId) ?? null }))
+    // Widest gap first: the subject where the two registers share least is the
+    // one a researcher should look at, and burying it under alphabetical or
+    // insertion order wastes the finding.
+    .sort((a, b) => {
+      const aRatio = a.contrast && a.contrast.totalTerms > 0
+        ? a.contrast.sharedTerms / a.contrast.totalTerms
+        : 1;
+      const bRatio = b.contrast && b.contrast.totalTerms > 0
+        ? b.contrast.sharedTerms / b.contrast.totalTerms
+        : 1;
+      return aRatio - bRatio;
+    })
     .slice(0, limit);
 }

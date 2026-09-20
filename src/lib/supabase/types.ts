@@ -324,6 +324,10 @@ export interface DashboardKpi {
   live_sources: number;
   messages_per_minute: number;
   active_topics: number;
+  /** Subjects the model created in the most recent analysed window. */
+  topics_born_latest: number;
+  /** Subjects it retired in that window. High churn makes windows incomparable. */
+  topics_retired_latest: number;
   /** Shifts found in the most recent window that produced any. */
   lexicon_shifts_latest: number;
   /** The date of that window, or null if nothing has been detected. */

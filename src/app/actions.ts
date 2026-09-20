@@ -13,7 +13,7 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentUser, recordAudit } from "@/lib/auth";
-import { crossCorrelation, pearsonCorrelation } from "@/lib/nlp/metrics";
+import { correlateWithCorrection, crossCorrelation } from "@/lib/nlp/metrics";
 import type { AnalyticsPoint } from "@/lib/supabase/types";
 
 export interface ActionResult {
@@ -206,7 +206,11 @@ export async function runHypothesis(hypothesisId: string): Promise<
     };
   }
 
-  const result = pearsonCorrelation(valuesA, valuesB);
+  // Correlate, then correct for the fact that both series are daily aggregates
+  // of one corpus and so carry yesterday forward. The uncorrected r is kept —
+  // it is what the data says — but the verdict is decided on the effective
+  // sample, which on this corpus usually demotes the result. That is correct.
+  const result = correlateWithCorrection(valuesA, valuesB);
 
   // Also scan neighbouring lags, so the researcher can see whether the stated
   // lag is where the relationship actually peaks — or whether the hypothesis
@@ -225,6 +229,10 @@ export async function runHypothesis(hypothesisId: string): Promise<
     window_start: dates[0],
     window_end: dates[dates.length - 1],
     p_value: result.pValue,
+    effective_n: result.effectiveN,
+    corrected_p_value: result.correctedPValue,
+    verdict: result.verdict,
+    verdict_kind: result.verdictKind,
     run_by: user.researcher.researcher_id,
   });
 
@@ -235,18 +243,26 @@ export async function runHypothesis(hypothesisId: string): Promise<
   await recordAudit("run_hypothesis", "research_hypothesis", hypothesisId, {
     correlation: result.coefficient,
     p_value: result.pValue,
+    corrected_p_value: result.correctedPValue,
     n: result.n,
+    effective_n: result.effectiveN,
+    verdict_kind: result.verdictKind,
   });
 
   revalidatePath("/");
 
+  // The lag scan is a warning, not a result. If the relationship is clearly
+  // stronger at some other offset, the stated lag was probably chosen to
+  // flatter the hypothesis, and the reader should be told so in the same breath
+  // as the verdict rather than having to notice it.
+  const lagWarning =
+    Math.abs(best.correlation) > Math.abs(result.coefficient) + 0.05
+      ? ` Note that the relationship is stronger at a ${best.lag}-day lag (r = ${best.correlation.toFixed(2)}), so the ${hypothesis.lag_days}-day lag in the hypothesis is not where the data peaks.`
+      : "";
+
   return {
     ok: true,
-    message:
-      `r = ${result.coefficient.toFixed(3)}, p = ${result.pValue.toFixed(3)}, n = ${result.n}. ` +
-      (Math.abs(best.correlation) > Math.abs(result.coefficient) + 0.05
-        ? `The relationship is stronger at a ${best.lag}-day lag (r = ${best.correlation.toFixed(3)}).`
-        : `This is the strongest lag in the ±${Math.min(7, Math.floor(valuesA.length / 3))}-day range scanned.`),
+    message: result.verdict + lagWarning,
     correlation: result.coefficient,
     pValue: result.pValue,
     sampleSize: result.n,

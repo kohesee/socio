@@ -68,6 +68,50 @@ const PHRASE_BOUNDARY_WORDS = new Set([
   "relevant", "relevantly", "duly", "hereby", "thereby", "accordingly",
   "twice", "once", "also", "again", "still", "yet", "else", "even",
   "very", "quite", "rather", "somewhat", "highly", "deeply",
+  "forever", "instead", "anyway", "perhaps", "maybe",
+
+  // politeness formulae, which are frequent in public complaint text and are
+  // never part of a concept name: `contact please`, `please note`
+  "please", "kindly", "thanks", "thank", "sorry", "regards",
+
+  // further verbs observed at bigram edges in the knowledge graph
+  "adds", "add", "added", "adding",
+  "skip", "skips", "skipped", "skipping",
+  "refuse", "refuses", "refused", "refusing",
+  "runs", "run", "ran", "running",
+  "shows", "show", "showed", "shown", "showing",
+  "loops", "loop", "looped", "looping",
+  "wrote", "write", "writes", "written", "writing",
+  "sent", "send", "sends", "sending",
+  "needs", "need", "needed", "wants", "want", "wanted",
+  "gets", "get", "got", "getting",
+  "keeps", "keep", "kept", "keeping",
+  "asks", "ask", "asked", "asking",
+  "calls", "call", "called", "calling",
+  "replaced", "replace", "replaces",
+  "reached", "reach", "reaches",
+  "returns", "return", "returned",
+  "carries", "carry", "carried", "carrying",
+  "mentions", "mention", "mentioned",
+  "underwent", "undergo", "undergoes", "undergone",
+  "crashes", "crash", "crashed", "crashing",
+  "fails", "fail", "failed", "failing",
+  "near", "nearby", "beneath", "behind", "below", "above",
+]);
+
+/**
+ * Numbers and ordinals, which cannot head a concept name.
+ *
+ * `forty minutes`, `third week`, `two hours` are perfectly good English and
+ * perfectly useless as entries in a concept graph — they name a quantity, not a
+ * thing anybody discusses. Written out because the corpus spells them.
+ */
+const NUMERIC_WORDS = new Set([
+  "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+  "ten", "eleven", "twelve", "twenty", "thirty", "forty", "fifty", "sixty",
+  "seventy", "eighty", "ninety", "hundred", "thousand", "lakh", "crore",
+  "first", "second", "third", "fourth", "fifth", "sixth", "seventh",
+  "eighth", "ninth", "tenth", "last", "next", "several", "many", "few",
 ]);
 
 /**
@@ -106,11 +150,48 @@ export function isAdmissiblePhrase(term: string): boolean {
   if (/(?:ing|ed)$/.test(first) && !ADJECTIVAL_PARTICIPLES.has(first)) return false;
   if (/(?:ing|ed)$/.test(last) && !ADJECTIVAL_PARTICIPLES.has(last)) return false;
 
+  // An -ly word at either edge is an adverb, and an adverb cannot be the head
+  // or the modifier of a noun-noun bigram. `gateway differently`, `account
+  // differently`, `pressure differently` all reached the knowledge graph as
+  // named concepts.
+  //
+  // Tested as an allowlist rather than by enumerating adverbs, because the two
+  // classes have opposite shapes: -ly adverbs are productive — any adjective
+  // takes the suffix — so a blocklist of them can never be finished, while the
+  // -ly words that are nouns or adjectives are a small closed set. Getting this
+  // the wrong way round would also be expensive here: `water supply` is one of
+  // the most important terms in this corpus and a bare /ly$/ test would discard
+  // it.
+  if (/ly$/.test(first) && !LY_NOT_ADVERB.has(first)) return false;
+  if (/ly$/.test(last) && !LY_NOT_ADVERB.has(last)) return false;
+
+  // A quantity is not a concept. `forty minutes`, `third week`, `several
+  // districts` are well-formed and name nothing worth a node in a graph.
+  if (NUMERIC_WORDS.has(first) || /^\d/.test(first)) return false;
+
   // Two-letter fragments are tokenisation debris.
   if (words.some((w) => w.length < 3)) return false;
 
   return true;
 }
+
+/**
+ * Words ending in -ly that are nouns or adjectives rather than adverbs.
+ *
+ * Deliberately a closed list. See the note at the -ly test for why the check is
+ * an allowlist and not a blocklist.
+ */
+const LY_NOT_ADVERB = new Set([
+  // nouns
+  "supply", "supplies", "reply", "replies", "family", "families",
+  "assembly", "assemblies", "rally", "rallies", "ally", "allies",
+  "anomaly", "anomalies", "monopoly", "apply", "bully", "belly",
+  "jelly", "lily", "folly", "gully", "trolley", "valley", "alley",
+  // adjectives
+  "daily", "weekly", "monthly", "quarterly", "yearly", "early",
+  "likely", "unlikely", "friendly", "elderly", "costly", "timely",
+  "orderly", "lively", "lonely", "holy", "ugly", "silly", "jolly",
+]);
 
 /**
  * Participles that genuinely function as modifiers in this domain, and so are

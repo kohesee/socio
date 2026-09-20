@@ -55,8 +55,8 @@ export function DriftTable({
         <thead>
           <tr>
             <th>Term</th>
-            <th>Previously alongside</th>
-            <th>Now alongside</th>
+            <th>Was used in</th>
+            <th>Now used in</th>
             <th className="text-right">Score</th>
             <th className="text-right">Occurrences</th>
             <th>Status</th>
@@ -78,12 +78,12 @@ export function DriftTable({
                   ) : null}
                 </td>
 
-                <td className="max-w-[220px] text-[12px]" style={{ color: "var(--text-tertiary)" }}>
-                  {stripPrefix(row.original_context)}
+                <td className="max-w-[220px]">
+                  <Sense text={row.original_context} muted />
                 </td>
 
-                <td className="max-w-[220px] text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                  {stripPrefix(row.new_context)}
+                <td className="max-w-[220px]">
+                  <Sense text={row.new_context} />
                 </td>
 
                 <td className="tabular text-right">
@@ -185,7 +185,43 @@ function ScoreBar({ score }: { score: number }) {
   );
 }
 
-function stripPrefix(text: string | null): string {
-  if (!text) return "—";
-  return text.replace(/^(Previously appeared alongside|Now appears alongside|Associated with):\s*/, "");
+/**
+ * One side of a shift: the named subject, with its collocates beneath.
+ *
+ * The pipeline stores these as `Used in "Subject" · collocate, collocate, …`.
+ * Splitting them lets the subject name carry the weight — that is what a reader
+ * takes away — while the collocates stay visible as the evidence for it. A
+ * confident label with nothing under it would be exactly the kind of assertion
+ * this platform is not entitled to make.
+ */
+function Sense({ text, muted = false }: { text: string | null; muted?: boolean }) {
+  if (!text) return <span style={{ color: "var(--text-tertiary)" }}>—</span>;
+
+  const separator = text.indexOf(" · ");
+  const heading = separator === -1 ? null : text.slice(0, separator);
+  const collocates = separator === -1 ? text : text.slice(separator + 3);
+
+  const located = heading !== null && heading !== "No matching subject";
+
+  return (
+    <div>
+      {heading ? (
+        <p
+          className="text-[12.5px] font-medium"
+          style={{
+            color: located
+              ? muted
+                ? "var(--text-secondary)"
+                : "var(--text-primary)"
+              : "var(--text-tertiary)",
+          }}
+        >
+          {located ? heading : "No matching subject"}
+        </p>
+      ) : null}
+      <p className="mt-0.5 text-[11.5px] leading-snug" style={{ color: "var(--text-tertiary)" }}>
+        {collocates}
+      </p>
+    </div>
+  );
 }

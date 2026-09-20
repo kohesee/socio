@@ -36,6 +36,7 @@ import { logOddsRatio } from "@/lib/nlp/metrics";
 import { ngrams, tokenStrings } from "@/lib/nlp/tokenize";
 import { stopwordsFor } from "@/lib/nlp/stopwords";
 import { isAdmissiblePhrase, suppressPhraseComponents } from "@/lib/nlp/phrases";
+import { describeContrast, profileRegister, vocabularyOverlap } from "@/lib/nlp/register";
 import type { AuthorType } from "@/lib/supabase/types";
 import {
   type PipelineContext,
@@ -78,6 +79,15 @@ interface TopicBucket {
   grassrootsCounts: Map<string, number>;
   stateDocuments: number;
   grassrootsDocuments: number;
+  /**
+   * Raw text per register, kept for the register profile.
+   *
+   * The profile counts pronouns and nominalisations, and a stopword list
+   * removes pronouns — so the filtered token stream used for the vocabulary
+   * comparison cannot be reused here.
+   */
+  stateText: string[];
+  grassrootsText: string[];
 }
 
 export async function alignStage(
@@ -139,11 +149,18 @@ export async function alignStage(
             grassrootsCounts: new Map<string, number>(),
             stateDocuments: 0,
             grassrootsDocuments: 0,
+            stateText: [],
+            grassrootsText: [],
           };
 
         const register = row.author_type as AuthorType;
-        if (register === "state") bucket.stateDocuments++;
-        else bucket.grassrootsDocuments++;
+        if (register === "state") {
+          bucket.stateDocuments++;
+          bucket.stateText.push(row.content_text);
+        } else {
+          bucket.grassrootsDocuments++;
+          bucket.grassrootsText.push(row.content_text);
+        }
 
         const target = register === "state" ? bucket.stateCounts : bucket.grassrootsCounts;
         const unigrams = tokenStrings(row.content_text, { extraStopwords: stopwords });
@@ -273,22 +290,67 @@ export async function alignStage(
       };
     }
 
+    /*
+     * The stated finding, per subject.
+     *
+     * Two ranked word lists are evidence; on their own they leave the reader to
+     * work out what the difference *is*, which most readers reasonably will not
+     * do. Each contrast row turns the counts into one sentence, and stores every
+     * number behind that sentence so it can be checked rather than believed.
+     */
+    const contrastRows = comparable.map((bucket) => {
+      const official = profileRegister(bucket.stateText);
+      const grassroots = profileRegister(bucket.grassrootsText);
+      const overlap = vocabularyOverlap(bucket.stateCounts, bucket.grassrootsCounts);
+      const finding = describeContrast(official, grassroots, overlap);
+
+      return {
+        topic_id: bucket.topicId,
+        contrast_kind: finding.kind,
+        summary: finding.summary,
+        state_nominalisation: Number(official.nominalisationRate.toFixed(6)),
+        grassroots_nominalisation: Number(grassroots.nominalisationRate.toFixed(6)),
+        state_personal: Number(official.personalRate.toFixed(6)),
+        grassroots_personal: Number(grassroots.personalRate.toFixed(6)),
+        shared_terms: overlap.shared,
+        total_terms: overlap.total,
+        state_documents: bucket.stateDocuments,
+        grassroots_documents: bucket.grassrootsDocuments,
+        window_start: toDateString(start),
+        window_end: toDateString(new Date(end.getTime() - 86_400_000)),
+      };
+    });
+
     // Replace this window's rows wholesale: they are a snapshot, and a stale
     // term sitting beside a fresh one would be indistinguishable.
     await context.db
       .from("topic_register_vocabulary")
       .delete()
       .eq("window_start", toDateString(start));
+    await context.db
+      .from("topic_register_contrast")
+      .delete()
+      .eq("window_start", toDateString(start));
 
     const { error } = await context.db.from("topic_register_vocabulary").insert(rows);
     if (error) throw new Error(`register vocabulary write failed: ${error.message}`);
+
+    if (contrastRows.length > 0) {
+      const { error: contrastError } = await context.db
+        .from("topic_register_contrast")
+        .insert(contrastRows);
+      if (contrastError) {
+        throw new Error(`register contrast write failed: ${contrastError.message}`);
+      }
+    }
 
     return {
       processed: rows.length,
       failed: 0,
       message:
         `${toDateString(start)} → ${toDateString(end)} · ${comparableTopics} of ` +
-        `${buckets.size} topics had both registers · ${rows.length} terms`,
+        `${buckets.size} topics had both registers · ${rows.length} terms · ` +
+        `${contrastRows.filter((c) => c.contrast_kind !== "similar").length} with a stated contrast`,
     };
   });
 }

@@ -23,6 +23,31 @@ select
   (select count(*) from public.topic_master where retired_at is null)
     as active_topics,
 
+  -- Topic churn: how many subjects were born and retired in the most recent
+  -- window.
+  --
+  -- "Active topics: 47" on its own is a number with no decision attached — a
+  -- reader cannot do anything differently whether it says 47 or 74. Churn can
+  -- be acted on. A dynamic topic model that replaces much of its topic set
+  -- between windows has not tracked subjects through time, it has refitted, and
+  -- everything downstream that compares one window to the next — drift,
+  -- register contrast, the evolution river — is comparing different things
+  -- either side of that boundary. That is the caveat this KPI exists to raise.
+  --
+  -- Dated against the latest analysed window rather than current_date, for the
+  -- same reason lexicon_shifts_latest is: windows are only analysed once
+  -- complete, so their dates are always in the past and a clock comparison
+  -- would pin both of these to zero forever.
+  (select count(*)
+     from public.topic_master
+    where created_date = (select max(time_period) from public.topic_evolution_timeline))
+    as topics_born_latest,
+
+  (select count(*)
+     from public.topic_master
+    where retired_at = (select max(time_period) from public.topic_evolution_timeline))
+    as topics_retired_latest,
+
   -- Shifts found in the most recent window that produced any, rather than
   -- `= current_date`.
   --

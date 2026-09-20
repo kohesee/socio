@@ -302,8 +302,58 @@ export function KnowledgeGraph({
 
   const selectedNode = selected ? nodes.find((n) => n.id === selected) ?? null : null;
 
+  /**
+   * What the picture amounts to, in a sentence.
+   *
+   * A force layout of sixty concepts is a shape, and a reader who cannot
+   * already see the answer in it will not find one by panning around. The
+   * analytically interesting fact here is not the shape but the count: how many
+   * concepts both registers discuss, versus how many belong to one side alone.
+   * That is the narrative gap again, in concept form, and it is a number.
+   *
+   * The bridging concepts are named because they are the short list worth
+   * reading — the places where officials and the public are demonstrably
+   * talking about the same thing and can therefore be compared at all.
+   */
+  const shared = nodes.filter((n) => nodeRegister(n) === "shared");
+  const stateOnly = nodes.filter((n) => nodeRegister(n) === "state").length;
+  const publicOnly = nodes.filter((n) => nodeRegister(n) === "grassroots").length;
+  const attributed = shared.length + stateOnly + publicOnly;
+
+  const bridgeNames = [...shared]
+    .sort((a, b) => b.importance - a.importance)
+    .slice(0, 5)
+    .map((n) => n.name);
+
   return (
     <div>
+      {attributed > 0 ? (
+        <p
+          className="mb-2.5 rounded-md px-3 py-2 text-[12px] leading-relaxed"
+          style={{ background: "var(--surface-base)", color: "var(--text-secondary)" }}
+        >
+          {shared.length === 0 ? (
+            <>
+              Of {attributed} concepts, <strong>none</strong> are discussed by both
+              sides &mdash; {stateOnly} appear only in official documents and{" "}
+              {publicOnly} only in public ones. On this evidence the two registers
+              are not describing the same things at all.
+            </>
+          ) : (
+            <>
+              Of {attributed} concepts, <strong>{shared.length}</strong> are
+              discussed by both sides: {bridgeNames.join(", ")}
+              {shared.length > bridgeNames.length
+                ? ` and ${shared.length - bridgeNames.length} more`
+                : ""}
+              . The other {stateOnly + publicOnly} belong to one side alone &mdash;{" "}
+              {stateOnly} official, {publicOnly} public. Those {shared.length} are
+              where the two can be compared directly.
+            </>
+          )}
+        </p>
+      ) : null}
+
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <p className="text-[11.5px]" style={{ color: "var(--text-tertiary)" }}>
           Drag to pan · scroll to zoom · drag a concept to move it · click to isolate

@@ -185,3 +185,66 @@ comment on function public.assign_document_topics is
 
 revoke all on function public.assign_document_topics(jsonb) from public, anon, authenticated;
 grant execute on function public.assign_document_topics(jsonb) to service_role;
+
+-- ----------------------------------------------------------------------------
+-- Per-topic register contrast
+--
+-- The stated finding for a subject, alongside the numbers that justify it.
+--
+-- `topic_register_vocabulary` holds the evidence — two ranked word lists per
+-- subject. That turned out not to be enough. A reader shown "monitoring,
+-- targets achieved" beside "line dry, stays empty, tanker" can see that the two
+-- differ and still not know *how*, or what to do about it. Presenting evidence
+-- and calling it a finding is the failure mode this whole platform is supposed
+-- to avoid, and the vocabulary panel was committing it.
+--
+-- Each row here is one sentence a reader can act on, plus every count behind
+-- it, so the sentence can be checked rather than taken on trust. Nothing about
+-- intent is recorded — only what was counted in the text.
+-- ----------------------------------------------------------------------------
+create table public.topic_register_contrast (
+  contrast_id     uuid primary key default gen_random_uuid(),
+  topic_id        uuid not null references public.topic_master (topic_id) on delete cascade,
+
+  -- Which of the recognised contrasts this subject exhibits, or 'similar' when
+  -- the measures do not separate. Never guessed: see describeContrast().
+  contrast_kind   text not null
+                    check (contrast_kind in
+                      ('process-vs-experience', 'formal-vs-personal', 'similar', 'insufficient')),
+  summary         text not null,
+
+  -- Nominalisation is the marker separating institutional writing from everyday
+  -- speech: naming a process as a thing ("implementation") rather than saying
+  -- what happened. Stored per register so the ratio in the summary is checkable.
+  state_nominalisation      double precision not null default 0,
+  grassroots_nominalisation double precision not null default 0,
+
+  -- First and second person. Institutional prose is agentless; testimony is not.
+  state_personal            double precision not null default 0,
+  grassroots_personal       double precision not null default 0,
+
+  -- The plainest number the platform produces: how much vocabulary the two
+  -- sides share on this subject. Needs no methodology to read.
+  shared_terms    integer not null default 0 check (shared_terms >= 0),
+  total_terms     integer not null default 0 check (total_terms >= 0),
+
+  state_documents      integer not null default 0 check (state_documents >= 0),
+  grassroots_documents integer not null default 0 check (grassroots_documents >= 0),
+
+  window_start    date not null,
+  window_end      date not null,
+  created_at      timestamptz not null default now(),
+
+  constraint topic_register_contrast_unique unique (topic_id, window_start),
+  constraint topic_register_contrast_window_ordered check (window_start <= window_end)
+);
+
+comment on table public.topic_register_contrast is
+  'One stated finding per subject, with the counts behind it. The evidence lives in topic_register_vocabulary; this is what that evidence means.';
+comment on column public.topic_register_contrast.contrast_kind is
+  'Set from measured rates, never inferred. "similar" is a real outcome and is reported as such rather than manufacturing a contrast.';
+comment on column public.topic_register_contrast.shared_terms is
+  'Vocabulary the two registers share on this subject. Reported as "they share N of M words" — the one figure here that needs no explanation.';
+
+create index topic_register_contrast_window_idx
+  on public.topic_register_contrast (window_start desc, shared_terms asc);

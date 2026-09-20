@@ -341,3 +341,169 @@ function sum(values: Iterable<number>): number {
   for (const v of values) total += v;
   return total;
 }
+
+// ----------------------------------------------------------------------------
+// Autocorrelation and effective sample size
+//
+// Every panel displaying a correlation here has carried the same footnote: the
+// two series are daily aggregates of one corpus, so they are autocorrelated,
+// and autocorrelated series manufacture significant-looking correlations far
+// more often than the nominal 5%.
+//
+// A footnote is not good enough. It tells a reader the number in front of them
+// is untrustworthy without telling them how much, so in practice they read the
+// number and skip the footnote. The correction below is old and standard
+// (Bartlett 1935; Quenouille 1952; the staple of trend testing in climate
+// science, where the same problem is unavoidable), and it replaces the footnote
+// with an integer.
+// ----------------------------------------------------------------------------
+
+/**
+ * Lag-1 autocorrelation: how much of today is predictable from yesterday.
+ *
+ * Near 0 means successive observations are effectively independent and the
+ * ordinary p-value is fine. Near 1 means the series barely moves day to day, so
+ * a hundred observations carry the information of a handful.
+ */
+export function lag1Autocorrelation(series: number[]): number {
+  const n = series.length;
+  if (n < 3) return 0;
+
+  const mean = series.reduce((a, b) => a + b, 0) / n;
+
+  let numerator = 0;
+  let denominator = 0;
+
+  for (let i = 0; i < n; i++) {
+    const d = series[i] - mean;
+    denominator += d * d;
+    if (i > 0) numerator += d * (series[i - 1] - mean);
+  }
+
+  if (denominator < 1e-12) return 0;
+
+  // Clamped below at 0: a negative lag-1 autocorrelation would *inflate* the
+  // effective sample size above n under the formula, which is not a claim this
+  // is willing to make. Treating it as independent is the conservative read.
+  return Math.max(0, Math.min(0.99, numerator / denominator));
+}
+
+export interface EffectiveSample {
+  /** Paired observations actually present. */
+  n: number;
+  /** Independent observations they are worth, after the correction. */
+  effective: number;
+  /** Lag-1 autocorrelation of each series, for display. */
+  autocorrelationA: number;
+  autocorrelationB: number;
+}
+
+/**
+ * How many independent observations two autocorrelated series are worth.
+ *
+ *     n_eff = n · (1 − r₁r₂) / (1 + r₁r₂)
+ *
+ * with r₁, r₂ the lag-1 autocorrelations. Two series that each carry yesterday
+ * forward at 0.8 give n_eff ≈ 0.22n: forty days of data worth about nine.
+ *
+ * Floored at 3, which is where a correlation stops being computable at all.
+ */
+export function effectiveSampleSize(x: number[], y: number[]): EffectiveSample {
+  const n = Math.min(x.length, y.length);
+  const a = lag1Autocorrelation(x.slice(0, n));
+  const b = lag1Autocorrelation(y.slice(0, n));
+
+  const product = a * b;
+  const effective = Math.max(3, Math.round((n * (1 - product)) / (1 + product)));
+
+  return {
+    n,
+    effective: Math.min(n, effective),
+    autocorrelationA: a,
+    autocorrelationB: b,
+  };
+}
+
+export interface CorrectedCorrelation extends CorrelationResult {
+  /** Independent observations the series are worth. */
+  effectiveN: number;
+  /** p-value recomputed on the effective sample. Always ≥ the naive one. */
+  correctedPValue: number;
+  autocorrelationA: number;
+  autocorrelationB: number;
+  /** What this supports, in one sentence a reader can act on. */
+  verdict: string;
+  /** Machine-readable form of the verdict, for styling and storage. */
+  verdictKind: "unsupported" | "weak" | "worth-a-look" | "insufficient";
+}
+
+/**
+ * Correlate two series and say what the result actually supports.
+ *
+ * The naive r is kept and reported — it is what the data says — but the p-value
+ * that decides the verdict is recomputed on the effective sample. In practice
+ * this demotes most results on this corpus, which is the correct outcome: a
+ * platform whose whole argument is that evidence must be legible cannot then
+ * present r = 0.41 on forty autocorrelated days as though it had found
+ * something.
+ *
+ * The verdict never asserts causation, never says a hypothesis is "true", and
+ * "the data does not support this" is produced as readily as anything else.
+ */
+export function correlateWithCorrection(x: number[], y: number[]): CorrectedCorrelation {
+  const base = pearsonCorrelation(x, y);
+  const sample = effectiveSampleSize(x, y);
+
+  const r = base.coefficient;
+  const effectiveN = sample.effective;
+
+  let correctedPValue = 1;
+  if (effectiveN > 2 && Math.abs(r) < 1) {
+    const t = r * Math.sqrt((effectiveN - 2) / (1 - r * r));
+    correctedPValue = twoTailedTTest(Math.abs(t), effectiveN - 2);
+  } else if (Math.abs(r) >= 1) {
+    correctedPValue = 0;
+  }
+
+  const direction = r > 0 ? "together" : "in opposite directions";
+  const strength = Math.abs(r) >= 0.7 ? "strongly" : Math.abs(r) >= 0.4 ? "moderately" : "weakly";
+
+  let verdict: string;
+  let verdictKind: CorrectedCorrelation["verdictKind"];
+
+  if (effectiveN < 8) {
+    verdictKind = "insufficient";
+    verdict =
+      `Not enough independent data to judge. The ${sample.n} days on record move ` +
+      `slowly enough to be worth about ${effectiveN} independent observations, ` +
+      `which cannot separate a real relationship from chance.`;
+  } else if (correctedPValue >= 0.05) {
+    verdictKind = "unsupported";
+    verdict =
+      `The data does not support this. The two series move ${strength} ${direction} ` +
+      `(r = ${r.toFixed(2)}), but across ${effectiveN} independent observations that ` +
+      `is within what unrelated series do by chance.`;
+  } else if (Math.abs(r) < 0.4) {
+    verdictKind = "weak";
+    verdict =
+      `A weak relationship, more than chance but not much. The series move ${direction} ` +
+      `(r = ${r.toFixed(2)}) across ${effectiveN} independent observations. ` +
+      `Too slight to build a claim on by itself.`;
+  } else {
+    verdictKind = "worth-a-look";
+    verdict =
+      `Worth investigating. The two move ${strength} ${direction} (r = ${r.toFixed(2)}) ` +
+      `across ${effectiveN} independent observations, which is more than chance would ` +
+      `usually produce. This is a reason to read the documents, not a finding on its own.`;
+  }
+
+  return {
+    ...base,
+    effectiveN,
+    correctedPValue,
+    autocorrelationA: sample.autocorrelationA,
+    autocorrelationB: sample.autocorrelationB,
+    verdict,
+    verdictKind,
+  };
+}

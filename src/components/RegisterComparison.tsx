@@ -1,21 +1,32 @@
 /**
- * Per-topic register comparison — "what do they call it, what do we call it".
+ * Per-subject register comparison.
  *
- * This replaces two side-by-side ranked lists that shared a layout and nothing
- * else. That arrangement implied a row-by-row correspondence it could not
- * deliver, and readers reasonably tried to pair `development expanded` with
- * `dry` and concluded the model was broken. The model was fine; the layout was
- * making a promise the data did not keep.
+ * This panel has now been wrong twice, in two different ways, and both are
+ * worth recording because they are easy to repeat.
  *
- * Here the correspondence is real and it is at topic level. Both columns are
- * drawn from documents about the same subject, so the comparison reads across a
- * row as intended — the heading says which subject, and the two columns say how
- * each side talks about it.
+ * First it showed two independently-ranked vocabulary lists side by side under
+ * identical headers. That implied a row-by-row correspondence it could not
+ * deliver, and readers reasonably tried to pair "development expanded" with
+ * "dry".
  *
- * The claim is stated on the panel rather than left implicit: same subject, not
- * same word.
+ * Fixing the correspondence was not enough. Grouping by subject made the two
+ * columns genuinely comparable — and a reader shown "monitoring, targets
+ * achieved" beside "line dry, stays empty, tanker" still had no idea what the
+ * difference *was* or what to do about it. Presenting evidence and calling it a
+ * finding is exactly the failure this platform is supposed to avoid.
+ *
+ * So the finding leads. One sentence saying how the two registers differ on
+ * this subject, the counts that justify it underneath, the vocabulary as
+ * supporting evidence, and a link to the documents. Subjects are ordered by how
+ * little vocabulary the two sides share, so the widest gap — the thing most
+ * worth a researcher's attention — is first.
+ *
+ * Every word of the sentence is derived from counts (see nlp/register.ts).
+ * Nothing is inferred about anyone's intent, and "no strong difference" is
+ * reported as readily as a contrast.
  */
 
+import Link from "next/link";
 import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
 
@@ -24,6 +35,14 @@ export interface RegisterComparisonTopic {
   topicName: string;
   stateTerms: Array<{ term: string; distinctiveness: number; occurrences: number }>;
   grassrootsTerms: Array<{ term: string; distinctiveness: number; occurrences: number }>;
+  contrast: {
+    kind: "process-vs-experience" | "formal-vs-personal" | "similar" | "insufficient";
+    summary: string;
+    sharedTerms: number;
+    totalTerms: number;
+    stateDocuments: number;
+    grassrootsDocuments: number;
+  } | null;
 }
 
 export function RegisterComparison({ topics }: { topics: RegisterComparisonTopic[] }) {
@@ -34,10 +53,10 @@ export function RegisterComparison({ topics }: { topics: RegisterComparisonTopic
         title="No subject has enough of both registers yet"
         detail={
           <>
-            A comparison needs a topic where officials and the public have each
-            produced at least eight documents. Topics only one side discusses are
-            a real finding, but they show up on the Topic Evolution page as a
-            register imbalance, not here — there is nothing to compare.
+            A comparison needs a subject where officials and the public have each
+            produced at least eight documents. Subjects only one side discusses
+            are a real finding, but they appear on Topic Evolution as a register
+            imbalance — there is nothing to compare here.
           </>
         }
       />
@@ -46,46 +65,9 @@ export function RegisterComparison({ topics }: { topics: RegisterComparisonTopic
 
   return (
     <div>
-      <div
-        className="grid grid-cols-[1fr_1fr] gap-px border-b sm:grid-cols-[minmax(140px,0.8fr)_1fr_1fr]"
-        style={{ borderColor: "var(--border-default)", background: "var(--border-subtle)" }}
-      >
-        <div className="hidden px-4 py-2 sm:block" style={{ background: "var(--surface-raised)" }}>
-          <span className="eyebrow">Subject</span>
-        </div>
-        <div className="px-4 py-2" style={{ background: "var(--surface-raised)" }}>
-          <span className="eyebrow" style={{ color: "var(--register-state)" }}>
-            Officials say
-          </span>
-        </div>
-        <div className="px-4 py-2" style={{ background: "var(--surface-raised)" }}>
-          <span className="eyebrow" style={{ color: "var(--register-grassroots)" }}>
-            The public says
-          </span>
-        </div>
-      </div>
-
       <ul>
-        {topics.map((topic) => (
-          <li
-            key={topic.topicId}
-            className="grid grid-cols-[1fr_1fr] gap-x-4 border-b px-4 py-3 last:border-b-0 sm:grid-cols-[minmax(140px,0.8fr)_1fr_1fr]"
-            style={{ borderColor: "var(--border-subtle)" }}
-          >
-            <div className="col-span-2 mb-2 sm:col-span-1 sm:mb-0">
-              <p className="text-[12.5px] font-semibold leading-snug">{topic.topicName}</p>
-              <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-                both registers
-              </p>
-            </div>
-
-            <TermCloud terms={topic.stateTerms} color="var(--register-state)" background="var(--register-state-soft)" />
-            <TermCloud
-              terms={topic.grassrootsTerms}
-              color="var(--register-grassroots)"
-              background="var(--register-grassroots-soft)"
-            />
-          </li>
+        {topics.map((topic, index) => (
+          <SubjectFinding key={topic.topicId} topic={topic} rank={index + 1} total={topics.length} />
         ))}
       </ul>
 
@@ -93,45 +75,131 @@ export function RegisterComparison({ topics }: { topics: RegisterComparisonTopic
         className="border-t px-4 py-2.5 text-[11.5px] leading-relaxed"
         style={{ borderColor: "var(--border-subtle)", color: "var(--text-tertiary)" }}
       >
-        Read across a row, not down a column. The two sides describe the{" "}
-        <strong>same subject</strong>; the words are not translations of each
-        other. Terms characteristic of a register across most topics — the
-        formulaic parts of bureaucratic and conversational writing — are excluded,
-        so what remains is specific to this subject.
+        Ordered by how little vocabulary the two sides share, widest gap first.
+        Each sentence is derived from counts over the text — the number of
+        process nouns, first-person pronouns and shared words — never from an
+        interpretation of what anyone meant.
       </p>
     </div>
   );
 }
 
-function TermCloud({
+function SubjectFinding({
+  topic,
+  rank,
+  total,
+}: {
+  topic: RegisterComparisonTopic;
+  rank: number;
+  total: number;
+}) {
+  const contrast = topic.contrast;
+  const documents = contrast ? contrast.stateDocuments + contrast.grassrootsDocuments : 0;
+
+  // The leading term is the most reliable handle on what the subject is; the
+  // rest of the label is context. Linking search to it is the shortest path
+  // from a claim on screen to the text behind it.
+  const searchTerm = topic.topicName.split(" · ")[0] ?? topic.topicName;
+
+  return (
+    <li className="border-b px-4 py-4 last:border-b-0" style={{ borderColor: "var(--border-subtle)" }}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-[13.5px] font-semibold">{topic.topicName}</h3>
+        <div className="flex items-center gap-2">
+          {rank === 1 && total > 1 ? (
+            <Badge tone="warning" title="The two registers share less vocabulary here than on any other subject.">
+              widest gap
+            </Badge>
+          ) : null}
+          <span className="tabular text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+            {documents} documents
+          </span>
+        </div>
+      </div>
+
+      {/* The finding. */}
+      {contrast ? (
+        <p
+          className="mt-2 rounded-md px-3 py-2 text-[12.5px] leading-relaxed"
+          style={{
+            background: contrast.kind === "similar" ? "var(--surface-base)" : "var(--accent-subtle)",
+            color: contrast.kind === "similar" ? "var(--text-secondary)" : "var(--accent)",
+          }}
+        >
+          {contrast.summary}
+        </p>
+      ) : null}
+
+      {/* The evidence. */}
+      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+        <Evidence
+          label="Officials say"
+          terms={topic.stateTerms}
+          color="var(--register-state)"
+          background="var(--register-state-soft)"
+        />
+        <Evidence
+          label="The public says"
+          terms={topic.grassrootsTerms}
+          color="var(--register-grassroots)"
+          background="var(--register-grassroots-soft)"
+        />
+      </div>
+
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+        {contrast ? (
+          <span className="tabular text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+            {contrast.sharedTerms} of {contrast.totalTerms} words shared ·{" "}
+            {contrast.stateDocuments} official / {contrast.grassrootsDocuments} public
+          </span>
+        ) : (
+          <span />
+        )}
+        <Link
+          href={`/search?q=${encodeURIComponent(searchTerm)}`}
+          className="text-[11.5px] font-medium"
+        >
+          Read the documents →
+        </Link>
+      </div>
+    </li>
+  );
+}
+
+function Evidence({
+  label,
   terms,
   color,
   background,
 }: {
+  label: string;
   terms: Array<{ term: string; distinctiveness: number; occurrences: number }>;
   color: string;
   background: string;
 }) {
-  if (terms.length === 0) {
-    return (
-      <span className="text-[12px]" style={{ color: "var(--text-tertiary)" }}>
-        —
-      </span>
-    );
-  }
-
   return (
-    <div className="flex flex-wrap gap-1">
-      {terms.map((entry) => (
-        <span
-          key={entry.term}
-          className="rounded px-1.5 py-0.5 text-[12px]"
-          style={{ background, color }}
-          title={`${entry.occurrences} occurrences in this topic · distinctiveness z=${entry.distinctiveness.toFixed(1)}`}
-        >
-          {entry.term}
+    <div>
+      <p className="eyebrow mb-1" style={{ color }}>
+        {label}
+      </p>
+      {terms.length === 0 ? (
+        <span className="text-[12px]" style={{ color: "var(--text-tertiary)" }}>
+          —
         </span>
-      ))}
+      ) : (
+        <div className="flex flex-wrap gap-1">
+          {terms.slice(0, 6).map((entry) => (
+            <span
+              key={entry.term}
+              className="rounded px-1.5 py-0.5 text-[12px]"
+              style={{ background, color }}
+              title={`${entry.occurrences} occurrences in this subject · distinctiveness z=${entry.distinctiveness.toFixed(1)}`}
+            >
+              {entry.term}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -139,10 +207,10 @@ function TermCloud({
 /**
  * The independent global rankings, presented so they cannot be misread as pairs.
  *
- * These are genuinely useful — "which words does each side favour overall" is a
- * different and coarser question than the per-topic comparison above — but they
- * carry no row correspondence. Stacking them vertically with their own headings
- * and an explicit disclaimer removes the affordance that caused the confusion.
+ * "Which words does each side favour overall" is a coarser question than the
+ * per-subject comparison above and is genuinely useful, but it carries no row
+ * correspondence. Stacking the lists with their own headings and an explicit
+ * disclaimer removes the affordance that caused the original confusion.
  */
 export function GlobalVocabularyList({
   title,
@@ -200,7 +268,7 @@ export function GlobalVocabularyList({
   );
 }
 
-/** Small label used above the two global lists. */
+/** Label above the two global lists. */
 export function IndependentRankingsNotice() {
   return (
     <div
@@ -209,10 +277,9 @@ export function IndependentRankingsNotice() {
     >
       <Badge tone="neutral">independent</Badge>
       <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-        These are two separate rankings of the whole corpus. Position {""}
-        <em>n</em> in one list has nothing to do with position <em>n</em> in the
-        other — for a comparison that does read across, use the per-subject panel
-        above.
+        Two separate rankings of the whole corpus. Position <em>n</em> in one has
+        nothing to do with position <em>n</em> in the other — for a comparison
+        that reads across, use the per-subject panel above.
       </p>
     </div>
   );

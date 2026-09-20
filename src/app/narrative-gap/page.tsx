@@ -87,10 +87,11 @@ export default async function NarrativeGapPage() {
         }
         readIt={
           <>
-            Read the comparison below <strong>across a row</strong>. Both columns
-            describe the subject named on the left; they are not translations of
-            each other. The single gap score is how differently the two registers
-            distribute vocabulary overall — 0 is identical, 1 is no shared words.
+            Each row states what the difference <strong>is</strong> on that
+            subject, with the counts behind it. The words underneath are the
+            evidence for the sentence, not a translation table. The single gap
+            score is the whole-corpus version — 0 is identical vocabulary, 1 is
+            nothing shared.
           </>
         }
         caveat={
@@ -106,8 +107,8 @@ export default async function NarrativeGapPage() {
       {/* ── The comparison that reads across ────────────────────────────── */}
       <Card className="mb-4">
         <CardHeader
-          title="How each side describes the same subject"
-          hint="Grouped by topic, so both columns are about the thing named on the left"
+          title="What each side is actually saying"
+          hint="One subject per row, widest vocabulary gap first. The sentence is the finding; the words below it are the evidence."
           action={<Badge tone="accent">{comparison.length} subjects</Badge>}
         />
         <CardBody flush>

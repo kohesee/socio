@@ -299,9 +299,19 @@ async function persistGraph(
 
   if (edgeRows.length === 0) return;
 
-  const { error: edgeError } = await context.db
-    .from("knowledge_relationship")
-    .upsert(edgeRows, { onConflict: "source_node,target_node,relationship_type" });
+  // Merged additively, not upserted.
+  //
+  // A plain upsert replaced the row on conflict, so an edge's evidence was
+  // whatever the last batch to mention it happened to see rather than the total
+  // across the corpus. On the register split that was not an undercount but a
+  // falsification: batches rarely mix registers, so an edge seen in forty
+  // official documents and then one public document was recorded as purely
+  // public. No edge in the graph ever ended up carrying evidence from both
+  // sides, which made shared concepts — the whole point of the panel —
+  // unreachable. See merge_knowledge_edges().
+  const { error: edgeError } = await context.db.rpc("merge_knowledge_edges", {
+    edges: edgeRows,
+  });
 
   if (edgeError) context.log(`[nlp] knowledge edge write failed: ${edgeError.message}`);
 }

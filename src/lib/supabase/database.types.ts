@@ -851,6 +851,8 @@ export type Database = {
           detection_date: string
           model_id: string | null
           new_context: string | null
+          noise_floor: number | null
+          excess_score: number | null
           original_context: string | null
           shift_id: string
           shift_score: number
@@ -869,6 +871,8 @@ export type Database = {
           detection_date?: string
           model_id?: string | null
           new_context?: string | null
+          noise_floor?: number | null
+          excess_score?: number | null
           original_context?: string | null
           shift_id?: string
           shift_score?: number
@@ -887,6 +891,8 @@ export type Database = {
           detection_date?: string
           model_id?: string | null
           new_context?: string | null
+          noise_floor?: number | null
+          excess_score?: number | null
           original_context?: string | null
           shift_id?: string
           shift_score?: number
@@ -916,6 +922,7 @@ export type Database = {
           api_type: string
           authentication_method: string
           collect_urls: string[]
+          collection_cursor: Json
           collection_frequency: number
           configuration_id: string
           created_at: string
@@ -934,6 +941,7 @@ export type Database = {
           api_type?: string
           authentication_method?: string
           collect_urls?: string[]
+          collection_cursor?: Json
           collection_frequency?: number
           configuration_id?: string
           created_at?: string
@@ -952,6 +960,7 @@ export type Database = {
           api_type?: string
           authentication_method?: string
           collect_urls?: string[]
+          collection_cursor?: Json
           collection_frequency?: number
           configuration_id?: string
           created_at?: string

@@ -186,7 +186,9 @@ export async function runBootstrap(
   context: PipelineContext,
   options: { maxBatches?: number } = {},
 ): Promise<TickSummary> {
-  const maxBatches = options.maxBatches ?? 500;
+  // A runaway guard, not a budget: 500 batches of 64 stopped a real
+  // eight-week snapshot (~46,000 documents) two thirds of the way through.
+  const maxBatches = options.maxBatches ?? 5000;
   const startedAt = new Date();
   const started = performance.now();
 

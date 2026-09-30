@@ -307,6 +307,15 @@ services:
       AI_SERVICE_URL: http://ai:8000
       # The internal listener. From the host it is localhost:29092.
       KAFKA_BROKERS: kafka:9092
+      # Real sources by default. Unset, the worker collects live from PIB and
+      # Reddit, backfilling this many days on first run. Set PIPELINE_CORPUS_DIR
+      # to /app/snapshot to replay a snapshot from `npm run corpus:real` instead.
+      PIPELINE_BACKFILL_DAYS: ${PIPELINE_BACKFILL_DAYS:-14}
+      PIPELINE_CORPUS_DIR: ${PIPELINE_CORPUS_DIR:-}
+    volumes:
+      # Mounted, not baked into the image: the snapshot is tens of megabytes of
+      # other people's posts and is rebuilt locally, never distributed.
+      - ./data/corpus-real:/app/snapshot:ro
     command: ["npx", "tsx", "--tsconfig", "tsconfig.json", "scripts/worker.ts", "--bootstrap", "--watch"]
 
 volumes:

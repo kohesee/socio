@@ -307,7 +307,10 @@ def assign(model: TopicModel) -> list[dict]:
     best = np.argmax(model.w, axis=1)
     confidence = np.where(totals > 0, model.w[np.arange(len(best)), best] / np.maximum(totals, EPS), 0.0)
 
+    # A document with no weight on any topic has no topic. argmax of a zero row
+    # is 0, so without this every such document was counted as belonging to
+    # the first topic — eighty of them in one real week, all padding topic 0.
     return [
-        {"topicIndex": int(best[i]), "confidence": float(confidence[i])}
+        {"topicIndex": int(best[i]) if totals[i] > 0 else -1, "confidence": float(confidence[i])}
         for i in range(model.w.shape[0])
     ]

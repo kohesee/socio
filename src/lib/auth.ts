@@ -47,9 +47,20 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
 });
 
 /** Whether Bright Data is configured; drives the "simulated corpus" banner. */
-export function isSimulationMode(): boolean {
-  const key = process.env.BRIGHTDATA_API_KEY;
-  return !key || key.trim().length === 0;
+export async function isSimulationMode(): Promise<boolean> {
+  // Decided by what is being observed, not by whether a Bright Data key is set.
+  // Real sources (PIB, Reddit) need no key, so "no key" stopped meaning
+  // "synthetic" — and the banner went on telling researchers that eight weeks
+  // of real text was invented. Synthetic sources are the ones on the reserved
+  // .invalid TLD; if any of them is active, the corpus is simulated.
+  const supabase = await createClient();
+  const { count, error } = await supabase
+    .from("data_source_master")
+    .select("source_id", { count: "exact", head: true })
+    .eq("status", "active")
+    .like("endpoint", "%.invalid%");
+  if (error) return false;
+  return (count ?? 0) > 0;
 }
 
 /**

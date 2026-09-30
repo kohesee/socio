@@ -71,7 +71,7 @@ export function DriftTable({
             <th>Term</th>
             <th>Appeared with</th>
             <th>Now appears with</th>
-            <th className="text-right">Score</th>
+            <th className="text-right" title="How much further the word moved between the two windows than between two halves of the same window">Beyond noise</th>
             <th className="text-right">Occurrences</th>
             <th>Status</th>
           </tr>
@@ -103,10 +103,20 @@ export function DriftTable({
                 </td>
 
                 <td className="tabular text-right">
-                  <span className="text-md font-semibold">{row.shift_score.toFixed(3)}</span>
-                  <div className="mt-1">
-                    <ScoreBar score={row.shift_score} />
-                  </div>
+                  {row.excess_score !== null ? (
+                    <>
+                      <span className="text-md font-semibold">+{row.excess_score.toFixed(3)}</span>
+                      <div className="mt-1">
+                        {/* 0.5 beyond noise is as large as real detections get. */}
+                        <ScoreBar score={Math.min(1, row.excess_score / 0.5)} />
+                      </div>
+                      <div className="mt-0.5 text-xs" style={{ color: "var(--text-tertiary)" }}>
+                        noise {row.noise_floor?.toFixed(2) ?? "—"}
+                      </div>
+                    </>
+                  ) : (
+                    <span className="text-md font-semibold">{row.shift_score.toFixed(3)}</span>
+                  )}
                 </td>
 
                 <td className="tabular text-right text-sm" style={{ color: "var(--text-secondary)" }}>

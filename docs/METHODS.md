@@ -190,6 +190,28 @@ would flatter junk topics.
 Negative coherence is surfaced in the UI in warning colour, because a topic whose
 words never appear together is not a theme.
 
+### Fitting on real text: balance
+
+Two changes after the first run on real data, where one topic held 168 of a
+week's 198 PIB releases and every other topic was public-only:
+
+- **Shared vocabulary means comparable rates, not mere presence.** A term is
+  shared if it is in ≥ 3 documents of each register **and** its document rate in
+  one register is at most 8× its rate in the other (`MAX_RATE_RATIO`). "Shri" is
+  in 70% of PIB releases and 0.3% of Reddit posts; it passed the old test and
+  defined the register-sized topic. Pure numbers ("2026") are no longer tokens.
+- **Each register has equal weight in the fit.** A real week is ~5,500 public
+  documents to ~200 official ones, and NMF minimises squared error summed over
+  documents, so the majority register decides the topics. Rows are scaled by
+  √(N / (2·N_register)) before factorising and W is unscaled afterwards
+  (`vectorise.register_weights`), so memberships are unaffected.
+
+After both, every topic that week held documents from both registers.
+
+A document with no weight on any topic is now unassigned (index −1). It was
+previously assigned to topic 0 — `argmax` of a zero row — which padded the
+first topic with every document the model could not place.
+
 ---
 
 ## 5 · Semantic drift
@@ -260,6 +282,37 @@ It has a second useful property: because it only ever compares similarities
 *within* a single window, it does not depend on the two spaces being aligned, so
 the reported number does not inherit alignment error.
 
+### The noise floor
+
+On real text the local measure alone is not a finding. Measured on one real
+week of Reddit (baseline 9–15 Sep, current 16–22 Sep 2026), the median noun
+scored 0.74 between two random halves of the **same** week, and 0.79 between
+the two weeks. A fixed threshold (the old 0.35) flagged 717 of 817 nouns, and
+the ranking was led by `effect`, `measure`, `instance` — words whose
+neighbourhoods are simply unstable at a few dozen occurrences.
+
+So every term is measured against its own noise (`drift.noise_controls`):
+
+1. Split each window into two halves **by document** (a sentence-level split
+   leaks long documents into both halves and understates the noise).
+2. Embed the four halves and score each term in four cross-period pairs
+   (B₁C₁, B₂C₂, B₁C₂, B₂C₁) and two same-period pairs (B₁B₂, C₁C₂). All six
+   comparisons are at the same sample size, so they are directly comparable.
+3. `noise_floor` = mean same-period score; `excess` = mean cross-period score −
+   `noise_floor`.
+4. Flag a term only if **every** cross-period score exceeds **every**
+   same-period score and `excess ≥ PIPELINE_DRIFT_MIN_EXCESS` (0.2).
+
+This is the shuffled-corpus control of Dubossarsky, Weinshall & Grossman (2017),
+applied per term. On the same real week it leaves a short list led by
+`reservation` (legislative seats → caste, merit) and `seats` (reserved seats →
+elections). `pipeline/tests/test_real_data_guards.py` checks both directions:
+two samples of pure noise flag nothing, and a planted shift still ranks first.
+
+Drift is measured on grassroots text by default (`PIPELINE_DRIFT_REGISTER`).
+Pooled with PIB releases, a word's neighbourhood mostly tracks which ministries
+happened to publish that week.
+
 ### Guards
 
 - A term must occur ≥ 10 times in **both** windows.
@@ -302,7 +355,7 @@ occurs once, and essentially none is shared between registers that phrase things
 differently. Including them pins the divergence near its ceiling regardless of how
 much vocabulary the registers actually share.
 
-### Per-term: log-odds with an informative prior
+### Per-term: log-odds with an informative prior (align stage)
 
 Monroe, Colaresi & Quinn (2008). The right tool for "which words distinguish these
 two groups". Raw frequency differences are dominated by common words; plain
@@ -310,16 +363,47 @@ log-odds are dominated by rare ones. This estimator regularises towards the
 combined corpus and divides by its own standard error, giving a z-score:
 |z| > 1.96 is the conventional 5% threshold.
 
-Used by the lexicon stage to decide what counts as distinctively public
-vocabulary, with grassroots as group A so positive z means "distinctively public".
+Used by the align stage, per topic, to find each register's characteristic
+vocabulary for a shared subject.
+
+### Emerging public vocabulary (lexicon stage)
+
+The lexicon used to be "terms the public uses more than the state", by the
+estimator above over one window. On real text that is a list of informal
+English — 776 terms in one week, led by `can't`, `right`, `good`, `life` — none
+of it emerging. The table the specification describes stores *emerging*
+vocabulary, which is a claim about time. A term is admitted when:
+
+- its share of public **documents** this window rises against the previous 21
+  days: `documentLogOdds(df_now, N_now, df_before, N_before) ≥ 3`;
+- the public carries it: its share of public documents exceeds its share of
+  official ones (z > 0);
+- it is in at least 5 public documents;
+- a single word must behave as a noun in the sentences it occurred in (POS-tagged
+  by the AI service's `/noun_terms`). Without this, `especially`, `personally`
+  and `crowded` rose in some week and were later reported as adopted.
+
+The baseline must also span at least 14 days of history, not merely hold 100
+documents: two days of real Reddit is over a thousand documents, and against it
+ordinary words look new.
+
+`documentLogOdds` is the z of a Haldane-smoothed log odds ratio of two
+proportions. Documents, not tokens, because one post repeating a word thirty
+times is one voice. z ≥ 3 rather than 1.96 because thousands of terms are
+tested in every window. Until the previous 21 days hold 100 public documents
+the stage reports that it is building a baseline and admits nothing.
+
+On the week of 16 September 2026 (r/india subset) this found the public dispute over UPI
+merchant charges — `upi`, `mdr`, `merchants`, `shopkeepers`, `gst` — unprompted.
 
 ### Crossings
 
-A term is marked adopted when it was established as public vocabulary in an
-**earlier** window and then occurs at least 5 times in official communication in a
-later one. Both conditions matter: without the earlier-window requirement, a word
-that entered the corpus in both registers at once would be recorded as a
-grassroots coinage the state adopted — a crossing that never happened.
+A tracked public term is marked adopted when official communication that had
+**not used it at all** in the previous 21 days now uses it in at least 2
+documents, and the term was admitted as public vocabulary in an earlier window.
+The absence condition is what makes this a crossing. The previous rule (any
+public-distinctive term the state used five times) marked 144 ordinary words
+"adopted" in one real week — `able`, `another`, `around`.
 
 ---
 
@@ -376,6 +460,7 @@ unrelated to the language.
 
 ## References
 
+- Dubossarsky, H., Weinshall, D., & Grossman, E. (2017). *Outta Control: Laws of Semantic Change and Inherent Biases in Word Representation Models.* EMNLP.
 - Bouma, G. (2009). *Normalized (Pointwise) Mutual Information in Collocation Extraction.*
 - Halko, N., Martinsson, P.-G., & Tropp, J. (2011). *Finding Structure with Randomness.* SIAM Review 53(2).
 - Hamilton, W., Leskovec, J., & Jurafsky, D. (2016). *Diachronic Word Embeddings Reveal Statistical Laws of Semantic Change.* ACL.

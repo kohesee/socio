@@ -60,7 +60,7 @@ export default async function DashboardPage() {
       getHypotheses(),
     ]);
 
-  const simulated = isSimulationMode();
+  const simulated = await isSimulationMode();
 
   const churn = describeTopicChurn(kpi);
 
@@ -86,11 +86,10 @@ export default async function DashboardPage() {
             className="mt-3 rounded-md px-3 py-2 text-sm leading-relaxed"
             style={{ background: "var(--status-warning-subtle)", color: "var(--status-warning)" }}
           >
-            <strong>Simulated corpus.</strong> No Bright Data API key is configured, so
-            the pipeline is replaying the bundled synthetic dataset rather than
-            collecting live sources. Every figure below is real output of the real
-            analytical code — over invented text. Set{" "}
-            <code>BRIGHTDATA_API_KEY</code> to collect from live sources.
+            <strong>Simulated corpus.</strong> The active sources are the bundled
+            synthetic dataset, a regression fixture with planted findings. Every
+            figure below is real output of the real analytical code — over invented
+            text. Run <code>npm run sources -- real</code> to observe PIB and Reddit.
           </p>
         ) : null}
       </header>
@@ -312,7 +311,7 @@ export default async function DashboardPage() {
                     <th>Term</th>
                     <th>Appeared with</th>
                     <th>Now appears with</th>
-                    <th className="text-right">Score</th>
+                    <th className="text-right" title="Movement beyond the term's own noise floor">Beyond noise</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -342,7 +341,9 @@ export default async function DashboardPage() {
                         {stripPrefix(row.new_context)}
                       </td>
                       <td className="tabular text-right font-semibold">
-                        {row.shift_score.toFixed(3)}
+                        {row.excess_score !== null
+                          ? `+${row.excess_score.toFixed(3)}`
+                          : row.shift_score.toFixed(3)}
                       </td>
                     </tr>
                   ))}

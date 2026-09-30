@@ -27,6 +27,22 @@ SHARED_VOCABULARY_MIN_DOCS = 3
 #: the full vocabulary is used instead.
 MIN_SHARED_VOCABULARY = 40
 
+#: A shared term's document rate in one register may be at most this many times
+#: its rate in the other.
+#:
+#: "Used by both" was first defined as "in at least three documents of each",
+#: which is a real bar at three hundred synthetic documents and no bar at all at
+#: fifteen hundred real ones: "shri" is in 70% of PIB releases and 0.3% of
+#: Reddit posts, cleared it easily, and anchored a topic that swallowed 168 of
+#: the week's 198 official documents. Presence is not sharing. A term both
+#: registers use *at comparable rates* is subject vocabulary; one that only
+#: shows up on the other side by quotation is a register marker.
+MAX_RATE_RATIO = 8.0
+
+#: Two or more word characters, not purely digits. The default pattern admits
+#: "2026", which PIB prints on every release.
+TOKEN_PATTERN = r"(?u)\b(?!\d+\b)\w\w+\b"
+
 
 @dataclass
 class Vectorised:
@@ -62,7 +78,7 @@ def shared_vocabulary(
     """
     counter = TfidfVectorizer(
         lowercase=True,
-        token_pattern=r"(?u)\b\w\w+\b",
+        token_pattern=TOKEN_PATTERN,
         use_idf=False,
         # Without this the shared set is dominated by the closed class, which
         # both registers trivially share, and the restricted vocabulary the
@@ -88,11 +104,42 @@ def shared_vocabulary(
     state_df = np.asarray(presence[state_rows].sum(axis=0)).ravel()
     public_df = np.asarray(presence[public_rows].sum(axis=0)).ravel()
 
+    state_rate = state_df / len(state_rows)
+    public_rate = public_df / len(public_rows)
+
     for term, i in index.items():
-        if state_df[i] >= min_docs and public_df[i] >= min_docs:
+        if state_df[i] < min_docs or public_df[i] < min_docs:
+            continue
+        high, low = max(state_rate[i], public_rate[i]), min(state_rate[i], public_rate[i])
+        if high <= MAX_RATE_RATIO * low:
             shared.add(term)
 
     return shared
+
+
+def register_weights(registers: list[str]) -> np.ndarray:
+    """Row weights that give each register equal say in the factorisation.
+
+    NMF minimises squared error summed over documents, so the register with more
+    documents decides what the topics are. A real week is ~1,250 public posts to
+    ~200 official releases, and unweighted, the official side could only form
+    topics out of whatever the public side left unexplained.
+
+    Scaling a row by c scales its share of the objective by c², so each
+    register's rows are scaled by sqrt(N / (k · N_register)) and the two sides
+    carry equal total weight. Other registers keep weight 1. Callers divide W by
+    the same weights afterwards, so document-topic memberships are unaffected.
+    """
+    registers_array = np.asarray(registers)
+    weights = np.ones(len(registers), dtype=np.float64)
+    counts = {r: int((registers_array == r).sum()) for r in ("state", "grassroots")}
+    present = [r for r, n in counts.items() if n > 0]
+    if len(present) < 2:
+        return weights
+    total = sum(counts.values())
+    for register in present:
+        weights[registers_array == register] = np.sqrt(total / (len(present) * counts[register]))
+    return weights
 
 
 def vectorise(
@@ -136,6 +183,7 @@ def vectorise(
         # both together, and a pinned vocabulary has already had them removed.
         stop_words=None if restricted else stop_words,
         lowercase=True,
+        token_pattern=TOKEN_PATTERN,
     )
 
     matrix = vectoriser.fit_transform(documents)

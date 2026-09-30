@@ -12,3 +12,4 @@ venv
 .env.local
 *.log
 *.tmp.*
+data/corpus-real

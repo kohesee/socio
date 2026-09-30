@@ -40,7 +40,7 @@ export default async function StreamsPage() {
     getAlerts(20, false),
   ]);
 
-  const simulated = isSimulationMode();
+  const simulated = await isSimulationMode();
 
   // Stage timings from the recent log, so a slow stage is visible without
   // opening a profiler.
@@ -105,7 +105,7 @@ export default async function StreamsPage() {
           <CardBody>
             <ol className="flex flex-wrap items-center gap-x-1 gap-y-2">
               {[
-                { label: "Bright Data", note: simulated ? "simulated" : "live" },
+                { label: "Sources", note: simulated ? "synthetic replay" : "PIB · Reddit" },
                 { label: "Collector", note: "normalise · dedupe" },
                 // Named for whatever is actually carrying the work, so the
                 // diagram cannot go on describing a queue after the pipeline

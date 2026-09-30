@@ -1,19 +1,46 @@
 /**
  * Stage 5 · Grassroots lexicon maintenance.
  *
- * Finds vocabulary that the public uses and official communication does not,
- * scores it, and tracks the moment a term crosses from one register into the
- * other.
+ * Finds vocabulary the public has started using, and tracks the moment such a
+ * term crosses into official communication.
  *
- * The crossing is the finding this stage exists for. A term appearing first in
- * grassroots talk and later in state communication is the platform's central
- * observable: language moving upward from the public into the institution.
+ * ── What changed, and why ────────────────────────────────────────────────────
+ *
+ * This stage used to admit any term the public used more than the state, by
+ * token log-odds over one window. On the synthetic corpus that looked right,
+ * because the corpus was built so that the only public-distinctive words were
+ * the planted coinages. On eight weeks of real Reddit and PIB text it admitted
+ * 776 terms a week, led by `can't`, `right`, `good`, `life` and `parents` —
+ * true facts about informal English, and not one of them emerging. And the
+ * adoption rule then reported 144 of them "adopted by the state" (`able`,
+ * `another`, `around`) because PIB used each at least five times.
+ *
+ * The table is "emerging public vocabulary", and emerging is a statement about
+ * time. So a term is admitted when, in the public's documents:
+ *
+ *   1. it is rising: its share of public documents this window is significantly
+ *      above its share over the previous three weeks (z ≥ 3), and
+ *   2. the public, not the state, is carrying it: its share of public documents
+ *      exceeds its share of official ones.
+ *
+ * Measured in documents, not tokens, so one long rant repeating a word thirty
+ * times counts once. On the same real week (r/india subset) this admits 41 terms, led by `upi`
+ * (74 documents vs 12 in the prior three weeks), `mdr`, `merchants`, `npci`
+ * and `charges` — the public argument over UPI merchant charges, found without
+ * being told to look for it.
+ *
+ * Adoption is equally a statement about time: a tracked public term is adopted
+ * when official text that had not used it at all in the previous three weeks
+ * now uses it in at least two releases. "The state used a common word five
+ * times" is not a crossing.
  */
 
-import { logOddsRatio } from "@/lib/nlp/metrics";
+import { ANALYSIS_LANGUAGE } from "@/lib/collectors/text";
+import { documentLogOdds } from "@/lib/nlp/metrics";
 import { ngrams, tokenStrings } from "@/lib/nlp/tokenize";
 import { EXCLUDED_FROM_LEXICON, stopwordsFor } from "@/lib/nlp/stopwords";
 import { isAdmissiblePhrase, suppressPhraseComponents } from "@/lib/nlp/phrases";
+import { nounTerms } from "@/lib/pipeline/python";
 import type { AuthorType } from "@/lib/supabase/types";
 import {
   type PipelineContext,
@@ -24,77 +51,158 @@ import {
   windowStart,
 } from "../context";
 
-/** Terms occurring fewer times than this in the window are not tracked. */
-const MIN_OCCURRENCES = 5;
+/** A term must appear in at least this many public documents this window. */
+const MIN_DOCUMENTS = 5;
 
 /**
- * Minimum log-odds z-score before a term counts as grassroots vocabulary.
- * 1.96 is the conventional two-tailed 5% threshold.
+ * Rise over the lookback, as a z-score.
+ *
+ * 3 rather than 1.96: thousands of terms are tested every window, and at 1.96
+ * a few hundred would pass by chance alone.
  */
-const MIN_Z_SCORE = 1.96;
+const MIN_RISE_Z = 3.0;
+
+/** How far back "before" reaches, for both the rise and the adoption test. */
+const LOOKBACK_DAYS = 21;
+
+/**
+ * Below this many public documents in the lookback there is no baseline to rise
+ * from, and every term would look new. The first weeks of a corpus build one.
+ */
+const MIN_LOOKBACK_DOCUMENTS = 100;
+
+/**
+ * The lookback must also reach back this far in time.
+ *
+ * A document count alone was not enough: two days of real Reddit is over a
+ * thousand documents, and against two days of history "especially" and
+ * "personally" rose significantly, entered the lexicon, and were later
+ * reported as adopted by the state.
+ */
+const MIN_LOOKBACK_DAYS = 14;
+
+/** Sentences sent per candidate term for part-of-speech checking. */
+const POS_CONTEXTS_PER_TERM = 12;
+
+/** Official documents a term needs before it counts as adopted. */
+const MIN_ADOPTING_DOCUMENTS = 2;
 
 /** Cap on how many terms a single run will add or update. */
-const MAX_TERMS = 300;
+const MAX_TERMS = 200;
 
-interface RegisterCounts {
-  state: Map<string, number>;
-  grassroots: Map<string, number>;
-  stateDocuments: number;
-  grassrootsDocuments: number;
+/** Document frequencies for one register over one span. */
+interface Frequencies {
+  documents: number;
+  df: Map<string, number>;
 }
 
-async function countByRegister(
+interface Spans {
+  current: { state: Frequencies; grassroots: Frequencies };
+  lookback: { state: Frequencies; grassroots: Frequencies };
+  /** This window's public texts, for sampling a term's contexts. */
+  publicTexts: string[];
+  /** The earliest document in the lookback, or null if it is empty. */
+  earliestLookback: Date | null;
+}
+
+function empty(): Frequencies {
+  return { documents: 0, df: new Map() };
+}
+
+/**
+ * Load the window and its lookback in one pass, as document frequencies.
+ *
+ * One query over [lookbackStart, end) split client-side, rather than two, so
+ * the two spans are counted by identical code from one consistent read.
+ */
+async function loadSpans(
   context: PipelineContext,
+  lookbackStart: Date,
   start: Date,
   end: Date,
-): Promise<RegisterCounts> {
+): Promise<Spans> {
   const stopwords = stopwordsFor("register-comparison");
   const pageSize = 1000;
-
-  const counts: RegisterCounts = {
-    state: new Map(),
-    grassroots: new Map(),
-    stateDocuments: 0,
-    grassrootsDocuments: 0,
+  const spans: Spans = {
+    current: { state: empty(), grassroots: empty() },
+    lookback: { state: empty(), grassroots: empty() },
+    publicTexts: [],
+    earliestLookback: null,
   };
 
   for (let offset = 0; ; offset += pageSize) {
     const { data, error } = await context.db
       .from("digital_content_master")
-      .select("content_text, author_type")
-      .gte("publish_date", start.toISOString())
+      .select("content_id, content_text, author_type, publish_date")
+      .gte("publish_date", lookbackStart.toISOString())
       .lt("publish_date", end.toISOString())
+      // English only: see ANALYSIS_LANGUAGE.
+      .eq("language", ANALYSIS_LANGUAGE)
       .not("processed_at", "is", null)
       .in("author_type", ["state", "grassroots"])
+      // A total order, or OFFSET paging can skip and repeat rows.
+      .order("content_id", { ascending: true })
       .range(offset, offset + pageSize - 1);
 
     if (error) throw new Error(`could not load register counts: ${error.message}`);
     if (!data || data.length === 0) break;
 
     for (const row of data) {
-      const register = row.author_type as AuthorType;
-      const target = register === "state" ? counts.state : counts.grassroots;
-
-      if (register === "state") counts.stateDocuments++;
-      else counts.grassrootsDocuments++;
+      const register = row.author_type as Extract<AuthorType, "state" | "grassroots">;
+      const published = new Date(row.publish_date);
+      const inCurrent = published >= start;
+      const target = (inCurrent ? spans.current : spans.lookback)[register];
+      target.documents++;
+      if (inCurrent && register === "grassroots") spans.publicTexts.push(row.content_text);
+      if (!inCurrent && (!spans.earliestLookback || published < spans.earliestLookback)) {
+        spans.earliestLookback = published;
+      }
 
       const unigrams = tokenStrings(row.content_text, { extraStopwords: stopwords });
-
-      // Bigrams matter here — a great many grassroots coinages are two words —
-      // but only the ones that look like noun phrases. See nlp/phrases.ts for
-      // why "occurred together frequently" is not evidence of "is a thing".
+      // Bigrams matter — many coinages are two words — but only the ones that
+      // look like noun phrases. See nlp/phrases.ts.
       const bigrams = ngrams(unigrams, 2).filter(isAdmissiblePhrase);
 
-      for (const term of [...unigrams, ...bigrams]) {
+      for (const term of new Set([...unigrams, ...bigrams])) {
         if (EXCLUDED_FROM_LEXICON.has(term)) continue;
-        target.set(term, (target.get(term) ?? 0) + 1);
+        target.df.set(term, (target.df.get(term) ?? 0) + 1);
       }
     }
 
     if (data.length < pageSize) break;
   }
 
-  return counts;
+  return spans;
+}
+
+interface Emerging {
+  term: string;
+  /** Rise over the lookback. */
+  riseZ: number;
+  /** Public over state, positive when the public carries it. */
+  registerZ: number;
+  documents: number;
+  previousDocuments: number;
+  count: number;
+}
+
+function findEmerging(spans: Spans): Emerging[] {
+  const now = spans.current.grassroots;
+  const before = spans.lookback.grassroots;
+  const state = spans.current.state;
+  const out: Emerging[] = [];
+
+  for (const [term, documents] of now.df) {
+    if (documents < MIN_DOCUMENTS) continue;
+    const previousDocuments = before.df.get(term) ?? 0;
+    const riseZ = documentLogOdds(documents, now.documents, previousDocuments, before.documents);
+    if (riseZ < MIN_RISE_Z) continue;
+    const registerZ = documentLogOdds(documents, now.documents, state.df.get(term) ?? 0, state.documents);
+    if (registerZ <= 0) continue;
+    out.push({ term, riseZ, registerZ, documents, previousDocuments, count: documents });
+  }
+
+  return out.sort((a, b) => b.riseZ - a.riseZ);
 }
 
 export async function lexiconStage(
@@ -113,29 +221,45 @@ export async function lexiconStage(
     const targetStart =
       options.targetWindowStart ?? new Date(liveStart.getTime() - windowDays * 86_400_000);
     const targetEnd = windowEnd(targetStart, windowDays);
+    const lookbackStart = new Date(targetStart.getTime() - LOOKBACK_DAYS * 86_400_000);
 
-    const counts = await countByRegister(context, targetStart, targetEnd);
+    const spans = await loadSpans(context, lookbackStart, targetStart, targetEnd);
+    const { current, lookback } = spans;
 
     // Both registers must be represented. A window with no official
     // communication makes every public word look distinctively grassroots,
     // which is an artefact of the collection schedule, not of language.
-    if (counts.stateDocuments === 0 || counts.grassrootsDocuments === 0) {
+    if (current.state.documents === 0 || current.grassroots.documents === 0) {
       return {
         processed: 0,
         failed: 0,
         skipped: true,
         message:
-          `window ${toDateString(targetStart)} has ${counts.stateDocuments} state and ` +
-          `${counts.grassrootsDocuments} grassroots documents — both registers are required`,
+          `window ${toDateString(targetStart)} has ${current.state.documents} state and ` +
+          `${current.grassroots.documents} grassroots documents — both registers are required`,
       };
     }
 
-    // Grassroots as group A, so a positive z means "distinctively public".
-    const ranked = logOddsRatio(counts.grassroots, counts.state);
+    const lookbackDays = spans.earliestLookback
+      ? (targetStart.getTime() - spans.earliestLookback.getTime()) / 86_400_000
+      : 0;
+    if (lookback.grassroots.documents < MIN_LOOKBACK_DOCUMENTS || lookbackDays < MIN_LOOKBACK_DAYS) {
+      return {
+        processed: 0,
+        failed: 0,
+        skipped: true,
+        message:
+          `window ${toDateString(targetStart)}: building a baseline — ${lookback.grassroots.documents} ` +
+          `public documents over ${lookbackDays.toFixed(1)} days of history ` +
+          `(need ${MIN_LOOKBACK_DOCUMENTS} over ${MIN_LOOKBACK_DAYS})`,
+      };
+    }
 
-    const admitted = ranked.filter(
-      (r) => r.zScore >= MIN_Z_SCORE && r.countA >= MIN_OCCURRENCES,
-    );
+    const windowDate = toDateString(targetStart);
+
+    // Adoption is checked before this window's terms are written, so a term
+    // cannot be admitted and adopted in the same window.
+    const adopted = await detectStateAdoption(context, spans, targetStart, windowDate);
 
     /*
      * Drop unigrams that only exist because they are part of a phrase already
@@ -144,18 +268,16 @@ export async function lexiconStage(
      * finding and pushes genuinely distinct terms off the end of the table.
      */
     const grassrootsTerms = suppressPhraseComponents(
-      admitted.map((r) => ({ ...r, count: r.countA })),
+      await keepNouns(context, findEmerging(spans), spans.publicTexts),
     ).slice(0, MAX_TERMS);
 
     if (grassrootsTerms.length === 0) {
       return {
         processed: 0,
         failed: 0,
-        message: "no term met the distinctiveness threshold this window",
+        message: `window ${windowDate} · no public term rose significantly · ${adopted} adopted by the state`,
       };
     }
-
-    const windowDate = toDateString(targetStart);
 
     const { data: existing, error: readError } = await context.db
       .from("grassroot_lexicon_master")
@@ -167,18 +289,8 @@ export async function lexiconStage(
     const existingByTerm = new Map((existing ?? []).map((row) => [row.term, row]));
 
     // Where each term is actually used (feature F06, and the specification's
-    // "regional lexicon mapping" KPI).
-    //
-    // The region column has existed since migration 05 and was null on every
-    // row, because this stage passed a literal null and nothing ever noticed —
-    // the column being present made the feature look supported. Documents
-    // inherit a region from their source, so a term's region is the region
-    // whose documents use it most.
-    //
-    // A term is only attributed when one region clearly dominates. A word used
-    // evenly across regions is not regional vocabulary, it is just vocabulary,
-    // and labelling it with whichever region happened to be one document ahead
-    // would manufacture a regional finding out of a tie.
+    // "regional lexicon mapping" KPI). A term is only attributed when one region
+    // clearly dominates; see mapTermRegions.
     const regionByTerm = await mapTermRegions(
       context,
       grassrootsTerms.map((t) => t.term),
@@ -188,7 +300,6 @@ export async function lexiconStage(
 
     const rows = grassrootsTerms.map((entry) => {
       const previous = existingByTerm.get(entry.term);
-      const occurrenceCount = (previous?.occurrence_count ?? 0) + entry.countA;
 
       return {
         term: entry.term,
@@ -196,10 +307,10 @@ export async function lexiconStage(
         region: regionByTerm.get(entry.term) ?? null,
         first_detected_date: previous?.first_detected_date ?? windowDate,
         last_seen_date: windowDate,
-        // Distinctiveness × log-damped volume. Ranking on z alone surfaces rare
-        // oddities; on count alone it surfaces words both registers use.
-        popularity_score: Number((entry.zScore * Math.log1p(entry.countA)).toFixed(4)),
-        occurrence_count: occurrenceCount,
+        // How sharply it rose × log-damped reach.
+        popularity_score: Number((entry.riseZ * Math.log1p(entry.documents)).toFixed(4)),
+        // Documents, summed over the windows in which the term was emerging.
+        occurrence_count: (previous?.occurrence_count ?? 0) + entry.documents,
         adopted_by_state_on: previous?.adopted_by_state_on ?? null,
       };
     });
@@ -210,110 +321,196 @@ export async function lexiconStage(
 
     if (writeError) throw new Error(`lexicon write failed: ${writeError.message}`);
 
-    // Dated by the window, not by wall-clock "today". During a backfill those
-    // differ by weeks, and stamping a historical adoption with today's date
-    // would collapse the very chronology this stage exists to establish.
-    const adopted = await detectStateAdoption(context, counts, windowDate);
     await raiseEmergenceAlerts(context, grassrootsTerms, existingByTerm);
 
     return {
       processed: rows.length,
       failed: 0,
       message:
-        `window ${windowDate} · ${rows.length} grassroots terms · ${adopted} newly adopted by the state · ` +
-        `top: ${grassrootsTerms.slice(0, 3).map((t) => t.term).join(", ")}`,
+        `window ${windowDate} · ${rows.length} emerging public terms · ${adopted} newly adopted by the state · ` +
+        `top: ${grassrootsTerms.slice(0, 3).map((t) => `${t.term} (${t.documents} docs vs ${t.previousDocuments} in prior ${LOOKBACK_DAYS}d)`).join(", ")}`,
     };
   });
 }
 
 /**
- * Mark terms that have crossed from grassroots into official language.
+ * Single-word candidates that are not nouns are dropped; phrases pass.
  *
- * The test is deliberately strict: the term must already be tracked as
- * grassroots vocabulary, must not already be marked adopted, and must now occur
- * in state communication at least `MIN_OCCURRENCES` times. A single passing
- * mention in one press release is not adoption, and recording it as such would
- * make the platform's headline finding trivially easy to trigger.
+ * Each word is tagged in a sample of the sentences it actually occurred in
+ * this window. If the AI service is unreachable the list passes unfiltered and
+ * the stage says so — a noisier lexicon, not an empty one.
+ */
+async function keepNouns(
+  context: PipelineContext,
+  terms: Emerging[],
+  publicTexts: string[],
+): Promise<Emerging[]> {
+  const words = terms.filter((t) => !t.term.includes(" ")).map((t) => t.term);
+  if (words.length === 0) return terms;
+
+  const contexts: Record<string, string[]> = {};
+  const pending = new Set(words);
+  for (const text of publicTexts) {
+    if (pending.size === 0) break;
+    const lower = text.toLowerCase();
+    for (const word of pending) {
+      if (!new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(lower)) continue;
+      const sentence = lower.split(/(?<=[.!?])\s+|\n+/).find((s) => s.includes(word)) ?? lower;
+      (contexts[word] ??= []).push(sentence.slice(0, 400));
+      if (contexts[word].length >= POS_CONTEXTS_PER_TERM) pending.delete(word);
+    }
+  }
+
+  try {
+    const nouns = new Set(await nounTerms(contexts));
+    return terms.filter((t) => t.term.includes(" ") || nouns.has(t.term));
+  } catch (error) {
+    context.log(`[lexicon] part-of-speech check unavailable, keeping all candidates: ${
+      error instanceof Error ? error.message : String(error)}`);
+    return terms;
+  }
+}
+
+/**
+ * Mark tracked public terms that official communication has just taken up.
+ *
+ * All three must hold: the term was admitted as emerging public vocabulary in
+ * an earlier window; official text never used it from three weeks before the
+ * public first did until now; and it now appears in at least two official
+ * documents. The middle condition is what makes this a crossing rather than
+ * coincidence. Checking only the last three weeks was not enough: official
+ * releases are sampled, and a term the state uses routinely (`upi` — a
+ * government product) can go three weeks unsampled.
  */
 async function detectStateAdoption(
   context: PipelineContext,
-  counts: RegisterCounts,
+  spans: Spans,
+  targetStart: Date,
   windowDate: string,
 ): Promise<number> {
-  const stateTermsUsed = [...counts.state.entries()]
-    .filter(([, count]) => count >= MIN_OCCURRENCES)
+  const stateNow = spans.current.state.df;
+  const stateBefore = spans.lookback.state.df;
+
+  const taken = [...stateNow.entries()]
+    .filter(([term, documents]) => documents >= MIN_ADOPTING_DOCUMENTS && !stateBefore.has(term))
     .map(([term]) => term);
 
-  if (stateTermsUsed.length === 0) return 0;
+  if (taken.length === 0) return 0;
 
-  const { data: candidates, error } = await context.db
-    .from("grassroot_lexicon_master")
-    .select("lexicon_id, term, first_detected_date")
-    .is("adopted_by_state_on", null)
-    // The term must have been established as public vocabulary in an *earlier*
-    // window. Without this, a word that simply entered the corpus this week in
-    // both registers at once would be recorded as a grassroots coinage the
-    // state adopted — a crossing that never happened.
-    .lt("first_detected_date", windowDate)
-    .in("term", stateTermsUsed.slice(0, 500));
+  const candidates: Array<{ lexicon_id: string; term: string; first_detected_date: string }> = [];
+  // Chunked: a newly used official term list can run to hundreds, and an
+  // `in` filter that long overflows the request URL.
+  for (let i = 0; i < taken.length; i += 200) {
+    const { data, error } = await context.db
+      .from("grassroot_lexicon_master")
+      .select("lexicon_id, term, first_detected_date")
+      .is("adopted_by_state_on", null)
+      .lt("first_detected_date", windowDate)
+      .in("term", taken.slice(i, i + 200));
 
-  if (error) {
-    context.log(`[lexicon] adoption lookup failed: ${error.message}`);
-    return 0;
+    if (error) {
+      context.log(`[lexicon] adoption lookup failed: ${error.message}`);
+      return 0;
+    }
+    candidates.push(...(data ?? []));
   }
-  if (!candidates || candidates.length === 0) return 0;
+
+  if (candidates.length === 0) return 0;
+
+  // Official usage from three weeks before the earliest candidate's public
+  // debut up to this window. Official text is a few hundred documents a week,
+  // so reading it all is cheap.
+  const earliest = candidates.reduce((min, c) => (c.first_detected_date < min ? c.first_detected_date : min), windowDate);
+  const historyStart = new Date(new Date(earliest).getTime() - LOOKBACK_DAYS * 86_400_000);
+  const officialBefore = await stateDocumentFrequency(context, historyStart, targetStart, candidates.map((c) => c.term));
+  const crossed = candidates.filter((c) => (officialBefore.get(c.term) ?? 0) === 0);
+  if (crossed.length === 0) return 0;
 
   const { error: updateError } = await context.db
     .from("grassroot_lexicon_master")
     .update({ adopted_by_state_on: windowDate })
-    .in("lexicon_id", candidates.map((c) => c.lexicon_id));
+    .in("lexicon_id", crossed.map((c) => c.lexicon_id));
 
   if (updateError) {
     context.log(`[lexicon] adoption update failed: ${updateError.message}`);
     return 0;
   }
 
-  const alerts = candidates.slice(0, 20).map((candidate) => ({
+  const alerts = crossed.slice(0, 20).map((candidate) => ({
     trigger_type: "narrative_divergence" as const,
     title: `"${candidate.term}" has entered official language`,
     description:
-      `First observed in public discourse on ${candidate.first_detected_date}; ` +
-      `now appearing in state communication at least ${MIN_OCCURRENCES} times this window.`,
+      `Emerged in public discourse on ${candidate.first_detected_date}. Absent from official ` +
+      `communication from ${LOOKBACK_DAYS} days before that until this window; now in ` +
+      `${stateNow.get(candidate.term)} official documents this window.`,
     severity: "info" as const,
     subject_term: candidate.term,
   }));
 
-  if (alerts.length > 0) {
-    const { error: alertError } = await context.db.from("real_time_alert").insert(alerts);
-    if (alertError) context.log(`[lexicon] adoption alert failed: ${alertError.message}`);
-  }
+  const { error: alertError } = await context.db.from("real_time_alert").insert(alerts);
+  if (alertError) context.log(`[lexicon] adoption alert failed: ${alertError.message}`);
 
-  return candidates.length;
+  return crossed.length;
 }
 
-/** Alert on vocabulary appearing for the first time with real volume behind it. */
+/** How many official documents in [start, end) use each of the given terms. */
+async function stateDocumentFrequency(
+  context: PipelineContext,
+  start: Date,
+  end: Date,
+  terms: string[],
+): Promise<Map<string, number>> {
+  const wanted = new Set(terms);
+  const stopwords = stopwordsFor("register-comparison");
+  const out = new Map<string, number>();
+  const pageSize = 1000;
+
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await context.db
+      .from("digital_content_master")
+      .select("content_id, content_text")
+      .gte("publish_date", start.toISOString())
+      .lt("publish_date", end.toISOString())
+      .eq("language", ANALYSIS_LANGUAGE)
+      .eq("author_type", "state")
+      .order("content_id", { ascending: true })
+      .range(offset, offset + pageSize - 1);
+    if (error) throw new Error(`could not load official history: ${error.message}`);
+    if (!data || data.length === 0) break;
+
+    for (const row of data) {
+      const unigrams = tokenStrings(row.content_text, { extraStopwords: stopwords });
+      const present = new Set([...unigrams, ...ngrams(unigrams, 2)].filter((t) => wanted.has(t)));
+      for (const term of present) out.set(term, (out.get(term) ?? 0) + 1);
+    }
+    if (data.length < pageSize) break;
+  }
+  return out;
+}
+
+/** Alert on vocabulary emerging for the first time with real volume behind it. */
 async function raiseEmergenceAlerts(
   context: PipelineContext,
-  terms: Array<{ term: string; zScore: number; countA: number }>,
+  terms: Emerging[],
   existing: Map<string, unknown>,
 ): Promise<void> {
   const emerging = terms
-    .filter((t) => !existing.has(t.term) && t.countA >= 20 && t.zScore >= 3)
-    .slice(0, 10);
+    .filter((t) => !existing.has(t.term) && t.documents >= 15 && t.riseZ >= 4)
+    .slice(0, 5);
 
   if (emerging.length === 0) return;
 
   const { error } = await context.db.from("real_time_alert").insert(
     emerging.map((t) => ({
       trigger_type: "emerging_terminology" as const,
-      title: `New public vocabulary: "${t.term}"`,
+      title: `Rising in public discourse: "${t.term}"`,
       description:
-        `Appeared ${t.countA} times in grassroots sources this window with a ` +
-        `distinctiveness score of ${t.zScore.toFixed(1)}, and is effectively absent ` +
-        `from official communication.`,
+        `In ${t.documents} public documents this window against ${t.previousDocuments} over the ` +
+        `previous ${LOOKBACK_DAYS} days (rise z = ${t.riseZ.toFixed(1)}), and carried by the ` +
+        `public rather than by official communication.`,
       severity: "low" as const,
       subject_term: t.term,
-      metric_value: t.zScore,
+      metric_value: t.riseZ,
     })),
   );
 

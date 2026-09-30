@@ -57,9 +57,11 @@ export default async function DriftPage() {
         readIt={
           <>
             The two middle columns are the evidence: the words it used to appear
-            beside, and the words it appears beside now. A score near 1 means its
-            neighbours changed almost entirely. If those two lists look similar,
-            distrust the score.
+            beside, and the words it appears beside now. The score is how much further
+            its neighbours changed between the two weeks than between two halves of
+            the same week — every word wobbles a little, and only movement beyond
+            that wobble counts. Above about 0.4 the change is large. If the two
+            lists look similar, distrust the score.
           </>
         }
         caveat={
@@ -127,7 +129,7 @@ export default async function DriftPage() {
               <Card key={date}>
                 <CardHeader
                   title={`Window ending ${date}`}
-                  hint={`${group.length} terms above the drift threshold, compared against the preceding week`}
+                  hint={`${group.length} terms that moved beyond their own noise floor, compared against the preceding week`}
                   action={
                     <Badge tone="neutral">
                       {group.filter((r) => r.evidence_strength === "strong").length} strongly evidenced

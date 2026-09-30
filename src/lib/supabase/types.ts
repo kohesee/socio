@@ -46,7 +46,7 @@ export interface DataSource {
 export interface SourceConfiguration {
   configuration_id: string;
   source_id: string;
-  api_type: "scraper_api" | "web_unlocker" | "rss" | "public_api";
+  api_type: "scraper_api" | "web_unlocker" | "rss" | "public_api" | "pib" | "reddit_archive";
   dataset_id: string | null;
   unlocker_zone: string | null;
   collect_urls: string[];
@@ -58,6 +58,8 @@ export interface SourceConfiguration {
   is_enabled: boolean;
   last_collected_at: string | null;
   next_due_at: string;
+  /** Collector-specific read position; see the open-collectors migration. */
+  collection_cursor: Record<string, unknown>;
   created_at: string;
   updated_at: string;
 }
@@ -413,6 +415,10 @@ export interface SemanticDriftRow {
   evidence_strength: "low" | "moderate" | "strong";
   region: string | null;
   popularity_score: number | null;
+  /** Same-period score at matched sample size; null for rows from before the control existed. */
+  noise_floor: number | null;
+  /** shift_score's cross-period counterpart minus noise_floor. What a row was flagged on. */
+  excess_score: number | null;
 }
 
 export interface LiveStreamRow {

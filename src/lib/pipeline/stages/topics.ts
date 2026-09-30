@@ -12,6 +12,7 @@
  * history behind.
  */
 
+import { ANALYSIS_LANGUAGE } from "@/lib/collectors/text";
 import { stopwordsFor } from "@/lib/nlp/stopwords";
 import { fitTopicsInPython, type PythonTopicResponse } from "@/lib/pipeline/python";
 import { tokenStrings } from "@/lib/nlp/tokenize";
@@ -59,8 +60,11 @@ async function loadWindow(
       .select("content_id, content_text, author_type, nlp_processing_result(sentiment_score)")
       .gte("publish_date", start.toISOString())
       .lt("publish_date", end.toISOString())
+      // English only: see ANALYSIS_LANGUAGE.
+      .eq("language", ANALYSIS_LANGUAGE)
       .not("processed_at", "is", null)
       .order("publish_date", { ascending: true })
+      .order("content_id", { ascending: true })
       .range(offset, offset + pageSize - 1);
 
     if (error) throw new Error(`could not load window: ${error.message}`);
@@ -379,7 +383,8 @@ export async function topicStage(
     const assignments: Array<{ contentId: string; topicIndex: number; confidence: number }> = [];
 
     for (let d = 0; d < documents.length; d++) {
-      const { topicIndex, confidence } = fitted.assignments[d] ?? { topicIndex: 0, confidence: 0 };
+      // -1 means the document carried no weight on any topic; see dtm.assign.
+      const { topicIndex, confidence } = fitted.assignments[d] ?? { topicIndex: -1, confidence: 0 };
       assignments.push({ contentId: documents[d].content_id, topicIndex, confidence });
 
       const tally = tallies[topicIndex];

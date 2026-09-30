@@ -13,6 +13,7 @@
  * human has to read the documents and say so.
  */
 
+import { ANALYSIS_LANGUAGE } from "@/lib/collectors/text";
 import { sentences, tokenStrings } from "@/lib/nlp/tokenize";
 import { stopwordsFor } from "@/lib/nlp/stopwords";
 import { EMBEDDING_DIM } from "@/lib/nlp/embeddings";
@@ -37,6 +38,8 @@ const MAX_REPORTED = 25;
 
 interface WindowText {
   sentences: string[][];
+  /** The document each sentence came from, for the noise control's split. */
+  groups: number[];
   documentCount: number;
   grassrootsCount: number;
 }
@@ -52,26 +55,34 @@ async function loadWindowText(
   context: PipelineContext,
   start: Date,
   end: Date,
+  register: PipelineContext["config"]["driftRegister"],
 ): Promise<WindowText> {
   const stopwords = stopwordsFor("register-comparison");
   const pageSize = 1000;
 
-  const out: WindowText = { sentences: [], documentCount: 0, grassrootsCount: 0 };
+  const out: WindowText = { sentences: [], groups: [], documentCount: 0, grassrootsCount: 0 };
 
   for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await context.db
+    let query = context.db
       .from("digital_content_master")
       .select("content_text, author_type")
       .gte("publish_date", start.toISOString())
       .lt("publish_date", end.toISOString())
-      .not("processed_at", "is", null)
+      // English only: see ANALYSIS_LANGUAGE.
+      .eq("language", ANALYSIS_LANGUAGE)
+      .not("processed_at", "is", null);
+    if (register !== "all") query = query.eq("author_type", register);
+
+    const { data, error } = await query
       .order("publish_date", { ascending: true })
+      .order("content_id", { ascending: true })
       .range(offset, offset + pageSize - 1);
 
     if (error) throw new Error(`could not load drift window: ${error.message}`);
     if (!data || data.length === 0) break;
 
     for (const row of data) {
+      const documentIndex = out.documentCount;
       out.documentCount++;
       if ((row.author_type as AuthorType) === "grassroots") out.grassrootsCount++;
 
@@ -79,7 +90,10 @@ async function loadWindowText(
         const tokens = tokenStrings(sentence, { extraStopwords: stopwords });
         // A two-token sentence gives the co-occurrence counter nothing to work
         // with and mostly adds noise.
-        if (tokens.length >= 3) out.sentences.push(tokens);
+        if (tokens.length >= 3) {
+          out.sentences.push(tokens);
+          out.groups.push(documentIndex);
+        }
       }
     }
 
@@ -129,7 +143,7 @@ export async function driftStage(
   options: { targetWindowStart?: Date } = {},
 ): Promise<StageResult> {
   return runStage(context, "drift", async () => {
-    const { windowDays, windowStepDays, driftThreshold, minDriftOccurrences } = context.config;
+    const { windowDays, windowStepDays, driftMinExcess, driftRegister, minDriftOccurrences } = context.config;
 
     // Defaults to the two most recent complete windows. `targetWindowStart`
     // names the *current* side of the pair, so the backfill can walk the whole
@@ -157,8 +171,8 @@ export async function driftStage(
     const baselineEnd = currentStart;
 
     const [baselineText, currentText] = await Promise.all([
-      loadWindowText(context, baselineStart, baselineEnd),
-      loadWindowText(context, currentStart, currentEnd),
+      loadWindowText(context, baselineStart, baselineEnd, driftRegister),
+      loadWindowText(context, currentStart, currentEnd, driftRegister),
     ]);
 
     if (
@@ -198,6 +212,8 @@ export async function driftStage(
       response = await detectDriftInPython({
         baseline: baselineText.sentences,
         current: currentText.sentences,
+        baselineGroups: baselineText.groups,
+        currentGroups: currentText.groups,
         minOccurrences: minDriftOccurrences,
         minFrequency: embeddingMinCount,
         // Pinned to the column width. embedding_store.vector_data is
@@ -219,15 +235,23 @@ export async function driftStage(
     }
 
     const measurements = response.measurements;
+
+    // Flagged on the controlled measure: a term must move further between the
+    // two periods than it moves between two halves of either one, in every
+    // comparison, by a margin. The raw score is kept for display but decides
+    // nothing — on real text it is mostly each word's own sampling noise.
     const flagged = measurements
-      .filter((m) => m.score >= driftThreshold)
+      .filter((m) => m.consistent && m.excess !== null && m.excess >= driftMinExcess)
+      .sort((a, b) => (b.excess ?? 0) - (a.excess ?? 0))
       .slice(0, MAX_REPORTED);
 
     if (flagged.length === 0) {
       return {
         processed: 0,
         failed: 0,
-        message: `no term exceeded the drift threshold of ${driftThreshold} (${measurements.length} compared)`,
+        message:
+          `no term moved beyond its noise floor by ${driftMinExcess} ` +
+          `(${measurements.length} compared, ${driftRegister} text)`,
       };
     }
 
@@ -295,7 +319,7 @@ export async function driftStage(
         processed: 0,
         failed: 0,
         message:
-          `${measurements.length} terms compared, ${flagged.length} above ${driftThreshold}, ` +
+          `${measurements.length} terms compared, ${flagged.length} beyond noise, ` +
           `none with distinguishable senses`,
       };
     }
@@ -323,6 +347,8 @@ export async function driftStage(
         new_context:
           `${sense.after.label} · ` + (measurement.currentNeighbours.join(", ") || "—"),
         shift_score: Number(measurement.score.toFixed(4)),
+        noise_floor: measurement.noiseFloor === null ? null : Number(measurement.noiseFloor.toFixed(4)),
+        excess_score: measurement.excess === null ? null : Number(measurement.excess.toFixed(4)),
         detection_date: detectionDate,
         baseline_window_start: toDateString(baselineStart),
         baseline_window_end: toDateString(new Date(baselineEnd.getTime() - 86_400_000)),
@@ -372,8 +398,8 @@ export async function driftStage(
       processed: flagged.length,
       failed: 0,
       message:
-        `${measurements.length} terms compared · ${flagged.length} above ${driftThreshold} · ` +
-        `top: ${flagged[0].term} (${flagged[0].score.toFixed(3)})`,
+        `${measurements.length} terms compared (${driftRegister}) · ${flagged.length} beyond noise by ` +
+        `≥${driftMinExcess} · top: ${flagged[0].term} (+${(flagged[0].excess ?? 0).toFixed(3)})`,
     };
   });
 }
@@ -433,13 +459,20 @@ async function recordLexiconEvolution(
 
 async function raiseDriftAlerts(
   context: PipelineContext,
-  flagged: Array<{ term: string; score: number; baselineCount: number; currentCount: number }>,
+  flagged: Array<{
+    term: string;
+    score: number;
+    excess: number | null;
+    noiseFloor: number | null;
+    baselineCount: number;
+    currentCount: number;
+  }>,
 ): Promise<void> {
   // Only alert on well-evidenced, large shifts. The dashboard lists everything
-  // above threshold; an alert is a claim on someone's attention and needs a
+  // beyond noise; an alert is a claim on someone's attention and needs a
   // higher bar than a table row.
   const alertable = flagged.filter(
-    (f) => f.score >= 0.5 && f.baselineCount + f.currentCount >= 60,
+    (f) => (f.excess ?? 0) >= 0.3 && f.baselineCount + f.currentCount >= 60,
   );
 
   if (alertable.length === 0) return;
@@ -449,12 +482,13 @@ async function raiseDriftAlerts(
       trigger_type: "semantic_drift" as const,
       title: `"${f.term}" is being used differently`,
       description:
-        `Context vector moved ${f.score.toFixed(2)} (cosine distance) between windows, ` +
+        `Its neighbourhood changed ${(f.excess ?? 0).toFixed(2)} more between windows than ` +
+        `between two halves of the same window (noise floor ${(f.noiseFloor ?? 0).toFixed(2)}), ` +
         `from ${f.baselineCount} to ${f.currentCount} occurrences. ` +
         `Provisional until a researcher validates it.`,
-      severity: f.score >= 0.8 ? ("high" as const) : ("medium" as const),
+      severity: (f.excess ?? 0) >= 0.45 ? ("high" as const) : ("medium" as const),
       subject_term: f.term,
-      metric_value: f.score,
+      metric_value: f.excess,
     })),
   );
 

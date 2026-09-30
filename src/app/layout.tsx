@@ -42,7 +42,6 @@ export default async function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   const user = await getCurrentUser();
-  const simulated = isSimulationMode();
 
   // The login route renders its own full-page layout. Detecting it by the
   // absence of a user rather than by pathname keeps this a Server Component —
@@ -54,6 +53,8 @@ export default async function RootLayout({
       </html>
     );
   }
+
+  const simulated = await isSimulationMode();
 
   return (
     <html lang="en" suppressHydrationWarning className={`${inter.variable} ${jetbrainsMono.variable}`}>

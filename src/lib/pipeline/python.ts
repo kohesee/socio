@@ -189,6 +189,9 @@ export interface DriftRequest {
   /** Tokenised sentences, baseline window. */
   baseline: string[][];
   current: string[][];
+  /** Document index per sentence, so the noise control splits by document. */
+  baselineGroups?: number[];
+  currentGroups?: number[];
   minOccurrences?: number;
   minFrequency?: number;
   dimensions?: number;
@@ -203,6 +206,14 @@ export interface DriftMeasurement {
   currentCount: number;
   baselineNeighbours: string[];
   currentNeighbours: string[];
+  /** Mean score between the two periods, at half-window sample size. */
+  between: number | null;
+  /** Mean score between two halves of the same period: the term's noise floor. */
+  noiseFloor: number | null;
+  /** between − noiseFloor. Null when the term was too rare to control. */
+  excess: number | null;
+  /** Every cross-period comparison exceeded every same-period one. */
+  consistent: boolean;
 }
 
 export interface DriftResponse {
@@ -223,6 +234,12 @@ export interface DriftResponse {
  * vocabulary to fit a rotation, and that refusal arrives here as a thrown error
  * carrying the reason — which the stage reports as a skip, not a failure.
  */
+/** Which of the given single-word terms behave as nouns in the sentences supplied for each. */
+export async function nounTerms(contexts: Record<string, string[]>): Promise<string[]> {
+  const response = await post<{ ok: true; nouns: string[] }>("/noun_terms", { contexts });
+  return response.nouns;
+}
+
 export async function detectDriftInPython(request: DriftRequest): Promise<DriftResponse> {
   return post<DriftResponse>("/detect_drift", request);
 }

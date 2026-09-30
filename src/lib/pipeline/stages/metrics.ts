@@ -11,6 +11,7 @@
  * dashboard says which is which rather than plotting them identically.
  */
 
+import { ANALYSIS_LANGUAGE } from "@/lib/collectors/text";
 import { jensenShannonDivergence } from "@/lib/nlp/metrics";
 import { lexicalDiversity, tokenStrings } from "@/lib/nlp/tokenize";
 import { aggregateSentiment } from "@/lib/nlp/sentiment";
@@ -63,7 +64,11 @@ async function loadDay(context: PipelineContext, day: Date): Promise<DayCorpus> 
       .select("content_text, author_type, nlp_processing_result(sentiment_score)")
       .gte("publish_date", start.toISOString())
       .lt("publish_date", end.toISOString())
+      // English only: see ANALYSIS_LANGUAGE.
+      .eq("language", ANALYSIS_LANGUAGE)
       .not("processed_at", "is", null)
+      // A total order, or OFFSET paging can skip and repeat rows.
+      .order("content_id", { ascending: true })
       .range(offset, offset + pageSize - 1);
 
     if (error) throw new Error(`could not load day ${toDateString(day)}: ${error.message}`);

@@ -12,6 +12,7 @@
  * document at a time.
  */
 
+import { ANALYSIS_LANGUAGE } from "@/lib/collectors/text";
 import { analyzeSentiment } from "@/lib/nlp/sentiment";
 import { coOccurrenceEdges, extractEntities } from "@/lib/nlp/entities";
 import { extractPhrases } from "@/lib/pipeline/python";
@@ -57,11 +58,29 @@ export async function analyzeStage(context: PipelineContext): Promise<StageResul
 
     if (error) throw new Error(`could not load batch: ${error.message}`);
 
-    const rows = (documents ?? []) as Array<
+    const loaded = (documents ?? []) as Array<
       Pick<DigitalContent, "content_id" | "content_text" | "author_type" | "publish_date" | "source_id" | "language">
     >;
 
+    // Documents in other languages are kept in the corpus, verbatim, and not
+    // analysed: the sentiment lexicon, stopwords and POS tagger here are
+    // English, and run over Hinglish they produce confident nonsense rather
+    // than an error. They are marked processed so they leave the queue.
+    const rows = loaded.filter((row) => row.language === ANALYSIS_LANGUAGE);
+    const skippedIds = loaded.filter((row) => row.language !== ANALYSIS_LANGUAGE).map((row) => row.content_id);
+    if (skippedIds.length > 0) {
+      const { error: skipError } = await context.db
+        .from("digital_content_master")
+        .update({ processed_at: new Date().toISOString() })
+        .in("content_id", skippedIds);
+      if (skipError) throw new Error(`could not mark non-English documents: ${skipError.message}`);
+    }
+
     if (rows.length === 0) {
+      if (skippedIds.length > 0) {
+        await Promise.all(messages.map((m) => context.bus.ack(m.id)));
+        return { processed: 0, failed: 0, message: `${skippedIds.length} non-English documents set aside` };
+      }
       // The queue referenced documents that no longer exist. Ack them so they
       // do not cycle forever.
       await Promise.all(messages.map((m) => context.bus.ack(m.id)));
@@ -236,7 +255,7 @@ export async function analyzeStage(context: PipelineContext): Promise<StageResul
 
     // Ack only what was written. Anything that threw is nacked and will come
     // back after backoff, or dead-letter once its attempt budget is spent.
-    const writtenIds = new Set(nlpRows.map((r) => r.content_id as string));
+    const writtenIds = new Set([...nlpRows.map((r) => r.content_id as string), ...skippedIds]);
     await Promise.all(
       messages.map((message) =>
         writtenIds.has(message.payload.content_id)
@@ -250,7 +269,9 @@ export async function analyzeStage(context: PipelineContext): Promise<StageResul
     return {
       processed,
       failed,
-      message: `entities:${entityAccumulator.size} edges:${edgeAccumulator.size} ttr:${diversity.toFixed(3)}`,
+      message:
+        `entities:${entityAccumulator.size} edges:${edgeAccumulator.size} ttr:${diversity.toFixed(3)}` +
+        (skippedIds.length > 0 ? ` · ${skippedIds.length} non-English set aside` : ""),
     };
   });
 }

@@ -18,8 +18,16 @@ export interface PipelineConfig {
   batchSize: number;
   /** Latent topic count for the dynamic topic model. */
   topicCount: number;
-  /** Cosine distance above which a term is reported as drifted. */
-  driftThreshold: number;
+  /**
+   * How far a term must move beyond its own noise floor to be reported.
+   *
+   * Replaces a threshold on the raw score (0.35), which on real text flagged
+   * 717 of 817 nouns — the raw score of a typical word between two halves of
+   * the same week is 0.74. See drift.noise_controls in the Python service.
+   */
+  driftMinExcess: number;
+  /** Which register's text drift is measured on: grassroots, state or all. */
+  driftRegister: "grassroots" | "state" | "all";
   /** Length of an analysis window in days. */
   windowDays: number;
   /**
@@ -37,7 +45,8 @@ export function loadConfig(): PipelineConfig {
   return {
     batchSize: readInt("PIPELINE_BATCH_SIZE", 64),
     topicCount: readInt("PIPELINE_TOPIC_COUNT", 12),
-    driftThreshold: readFloat("PIPELINE_DRIFT_THRESHOLD", 0.35),
+    driftMinExcess: readFloat("PIPELINE_DRIFT_MIN_EXCESS", 0.2),
+    driftRegister: readRegister(process.env.PIPELINE_DRIFT_REGISTER),
     windowDays: readInt("PIPELINE_WINDOW_DAYS", 7),
     // Default 2: a 7-day window advancing every 2 days. See slidingWindows().
     windowStepDays: Math.min(
@@ -46,6 +55,15 @@ export function loadConfig(): PipelineConfig {
     ),
     minDriftOccurrences: readInt("PIPELINE_MIN_DRIFT_OCCURRENCES", 10),
   };
+}
+
+/**
+ * Drift defaults to grassroots text. The platform's claim is about how public
+ * language evolves; pooled with official releases, a word's neighbourhood
+ * mostly moves with which ministries happened to publish that week.
+ */
+function readRegister(value: string | undefined): PipelineConfig["driftRegister"] {
+  return value === "state" || value === "all" ? value : "grassroots";
 }
 
 function readInt(name: string, fallback: number): number {

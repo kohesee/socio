@@ -17,6 +17,7 @@
 
 import type { EntityType } from "@/lib/supabase/types";
 import { isAdmissiblePhrase, isGenericEntityName, normalizeEntityName } from "./phrases";
+import { STOPWORDS } from "./stopwords";
 
 /**
  * Composite-key separator.
@@ -213,6 +214,9 @@ export function extractEntities(
   for (const match of text.matchAll(ACRONYM)) {
     const span = match[0];
     if (ACRONYM_STOPLIST.has(span)) continue;
+    // Online writing capitalises for emphasis: LOL, WTF, IMO, NEVER. Anything
+    // that is a stopword in lower case is not an institution in upper case.
+    if (STOPWORDS.has(span.toLowerCase())) continue;
     record({ text: span, type: "policy", offset: match.index ?? 0, confidence: 0.35 });
   }
 
@@ -232,8 +236,16 @@ export function extractEntities(
     // Tagged noun phrases. Already grammatical by construction, so no
     // admissibility test is applied — re-running the heuristics over them would
     // reintroduce exactly the false rejections the tagger exists to avoid.
+    // A tagged phrase must also be salient in this document: at least one of
+    // its words among the document's own TF-IDF keywords. Grammar says a
+    // phrase is a noun phrase; it does not say the document is about it.
+    // Without this, a Reddit comment contributed "last week", "good job" and
+    // "whole thing" as concepts, and a real batch of 128 documents added
+    // 5,600 nodes to the graph.
+    const salientWords = new Set(salientTerms.flatMap((t) => t.toLowerCase().split(" ")));
     for (const phrase of conceptPhrases) {
       if (!phrase.includes(" ")) continue; // unigrams are the lexicon layer's job
+      if (salientWords.size > 0 && !phrase.toLowerCase().split(" ").some((w) => salientWords.has(w))) continue;
       const offset = lowerText.indexOf(phrase.toLowerCase());
       if (offset === -1) continue;
       record({ text: phrase, type: "concept", offset, confidence: 0.75 });
@@ -252,8 +264,16 @@ export function extractEntities(
     }
   }
 
-  return [...found.values()].sort((a, b) => a.offset - b.offset);
+  // The strongest few per document. A 2,000-word press release names dozens of
+  // things; the graph needs what it is about, not an index of it.
+  return [...found.values()]
+    .sort((a, b) => b.confidence - a.confidence || a.offset - b.offset)
+    .slice(0, MAX_ENTITIES_PER_DOCUMENT)
+    .sort((a, b) => a.offset - b.offset);
 }
+
+/** Entities kept per document, highest confidence first. */
+const MAX_ENTITIES_PER_DOCUMENT = 12;
 
 /**
  * Derive graph edges from entities appearing in the same document.

@@ -32,6 +32,7 @@
  * separates how the two describe the same thing.
  */
 
+import { ANALYSIS_LANGUAGE } from "@/lib/collectors/text";
 import { logOddsRatio } from "@/lib/nlp/metrics";
 import { ngrams, tokenStrings } from "@/lib/nlp/tokenize";
 import { stopwordsFor } from "@/lib/nlp/stopwords";
@@ -115,8 +116,12 @@ export async function alignStage(
         )
         .gte("publish_date", start.toISOString())
         .lt("publish_date", end.toISOString())
+        // English only: see ANALYSIS_LANGUAGE.
+        .eq("language", ANALYSIS_LANGUAGE)
         .not("processed_at", "is", null)
         .in("author_type", ["state", "grassroots"])
+        // A total order, or OFFSET paging can skip and repeat rows.
+        .order("content_id", { ascending: true })
         .range(offset, offset + pageSize - 1);
 
       if (error) throw new Error(`could not load window: ${error.message}`);

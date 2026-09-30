@@ -82,6 +82,7 @@ export async function getSemanticDrift(limit = 50): Promise<SemanticDriftRow[]> 
     .from("v_semantic_drift")
     .select("*")
     .order("detection_date", { ascending: false })
+    .order("excess_score", { ascending: false, nullsFirst: false })
     .order("shift_score", { ascending: false })
     .limit(limit);
 

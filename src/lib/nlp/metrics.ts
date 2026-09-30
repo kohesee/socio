@@ -100,6 +100,26 @@ export function logOddsRatio(
   return results.sort((a, b) => Math.abs(b.zScore) - Math.abs(a.zScore));
 }
 
+/**
+ * z-score of the log odds ratio between two document proportions.
+ *
+ * "What share of A's documents contain the term, against what share of B's."
+ * Haldane-smoothed (0.5 in every cell) so a term absent from one side has a
+ * finite, appropriately uncertain score instead of an infinite one.
+ *
+ * Preferred to token log-odds wherever the claim is about how widely a term is
+ * used rather than how often: one document repeating a word thirty times is
+ * one voice, and token counts would record thirty.
+ */
+export function documentLogOdds(dfA: number, nA: number, dfB: number, nB: number, alpha = 0.5): number {
+  if (nA <= 0 || nB <= 0) return 0;
+  const a = dfA + alpha;
+  const b = Math.max(nA - dfA, 0) + alpha;
+  const c = dfB + alpha;
+  const d = Math.max(nB - dfB, 0) + alpha;
+  return Math.log((a / b) / (c / d)) / Math.sqrt(1 / a + 1 / b + 1 / c + 1 / d);
+}
+
 export interface CorrelationResult {
   /** Pearson r in [-1, 1]. */
   coefficient: number;

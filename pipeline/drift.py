@@ -179,6 +179,15 @@ def embed_window(
     norms = np.linalg.norm(vectors, axis=1, keepdims=True)
     vectors = vectors / np.maximum(norms, 1e-12)
 
+    # Always `dimensions` wide. A window with fewer distinct terms than that has
+    # a lower-rank SVD, and two windows of different width cannot be aligned:
+    # Procrustes failed with "245 is different from 256" on the synthetic
+    # corpus's smaller windows, and the half-windows of the noise control are
+    # smaller still. Zero columns change no cosine and no rotation, and
+    # embedding_store's vector(256) needs the full width regardless.
+    if vectors.shape[1] < dimensions:
+        vectors = np.pad(vectors, ((0, 0), (0, dimensions - vectors.shape[1])))
+
     return WindowEmbedding(terms=vocabulary, vectors=vectors, counts=counts)
 
 
@@ -233,11 +242,19 @@ def measure(
     min_occurrences: int = 10,
     neighbourhood: int = NEIGHBOURHOOD,
 ) -> list[DriftMeasurement]:
-    """Score every comparable term by how much its neighbourhood changed."""
+    """Score every comparable term by how much its neighbourhood changed.
+
+    Similarities are computed for the eligible terms against the comparable
+    vocabulary (E×V), not for the whole vocabulary against itself (V×V). On the
+    synthetic corpus V was a few hundred and the square was free; on a week of
+    real Reddit and PIB text V is several thousand and each square matrix was
+    hundreds of megabytes, computed for rows nothing read.
+    """
     comparable = [t for t in aligned.terms if t in base.index]
     if not comparable:
         return []
 
+    position = {t: i for i, t in enumerate(comparable)}
     eligible = [
         t for t in comparable
         if base.counts.get(t, 0) >= min_occurrences
@@ -246,48 +263,46 @@ def measure(
     if not eligible:
         return []
 
-    # Similarity matrices over the shared vocabulary, computed once as two
-    # matrix products rather than per-term inside a loop. Rows are already
-    # normalised, so a dot product is a cosine.
-    base_rows = np.array([base.index[t] for t in comparable])
-    cur_rows = np.array([aligned.index[t] for t in comparable])
+    base_sub = base.vectors[[base.index[t] for t in comparable]].astype(np.float32)
+    cur_sub = aligned.vectors[[aligned.index[t] for t in comparable]].astype(np.float32)
+    rows = np.array([position[t] for t in eligible])
 
-    base_sub = base.vectors[base_rows]
-    cur_sub = aligned.vectors[cur_rows]
+    # Rows are normalised, so a dot product is a cosine.
+    base_sim = base_sub[rows] @ base_sub.T
+    cur_sim = cur_sub[rows] @ cur_sub.T
+    # A word is not its own neighbour.
+    base_sim[np.arange(len(rows)), rows] = -np.inf
+    cur_sim[np.arange(len(rows)), rows] = -np.inf
 
-    base_sim = base_sub @ base_sub.T
-    cur_sim = cur_sub @ cur_sub.T
+    k = min(neighbourhood, len(comparable) - 1)
+    if k < 1:
+        return []
 
-    position = {t: i for i, t in enumerate(comparable)}
+    def top_k(matrix: np.ndarray) -> np.ndarray:
+        part = np.argpartition(-matrix, k - 1, axis=1)[:, :k]
+        order = np.take_along_axis(matrix, part, axis=1).argsort(axis=1)[:, ::-1]
+        return np.take_along_axis(part, order, axis=1)
+
+    base_nb_idx = top_k(base_sim)
+    cur_nb_idx = top_k(cur_sim)
+
     out: list[DriftMeasurement] = []
-
-    for term in eligible:
-        i = position[term]
-
-        base_order = np.argsort(base_sim[i])[::-1]
-        cur_order = np.argsort(cur_sim[i])[::-1]
-        base_nb = [comparable[j] for j in base_order if j != i][:neighbourhood]
-        cur_nb = [comparable[j] for j in cur_order if j != i][:neighbourhood]
-
+    for r, term in enumerate(eligible):
+        i = rows[r]
+        base_nb = [comparable[j] for j in base_nb_idx[r]]
+        cur_nb = [comparable[j] for j in cur_nb_idx[r]]
         global_score = float(1.0 - np.dot(base_sub[i], cur_sub[i]))
 
-        basis = sorted(set(base_nb) | set(cur_nb))
+        basis = np.union1d(base_nb_idx[r], cur_nb_idx[r])
         if len(basis) < MIN_BASIS:
-            out.append(
-                DriftMeasurement(term, global_score, global_score,
-                                 base.counts[term], aligned.counts[term],
-                                 base_nb[:12], cur_nb[:12])
-            )
-            continue
-
-        # The local measure: describe the word by its similarity to its own
-        # neighbours in each window, then compare those two descriptions.
-        cols = np.array([position[b] for b in basis])
-        v_before = base_sim[i, cols]
-        v_after = cur_sim[i, cols]
-
-        denom = np.linalg.norm(v_before) * np.linalg.norm(v_after)
-        score = float(1.0 - (np.dot(v_before, v_after) / denom)) if denom > 1e-12 else 0.0
+            score = global_score
+        else:
+            # The local measure: describe the word by its similarity to its own
+            # neighbours in each window, then compare those two descriptions.
+            v_before = base_sim[r, basis]
+            v_after = cur_sim[r, basis]
+            denom = float(np.linalg.norm(v_before) * np.linalg.norm(v_after))
+            score = float(1.0 - np.dot(v_before, v_after) / denom) if denom > 1e-12 else 0.0
 
         out.append(
             DriftMeasurement(term, score, global_score,
@@ -296,6 +311,103 @@ def measure(
         )
 
     out.sort(key=lambda m: m.score, reverse=True)
+    return out
+
+
+# ── The noise floor ─────────────────────────────────────────────────────────
+
+@dataclass
+class Control:
+    """How far a term moved between periods, against how far it moves within one."""
+
+    #: Mean score across the four cross-period half-window comparisons.
+    between: float
+    #: Mean score across the two same-period comparisons — the noise floor.
+    within: float
+    #: between − within. The quantity a shift is flagged on.
+    excess: float
+    #: Every cross-period comparison scored above every same-period one.
+    consistent: bool
+
+
+def split_by_group(
+    sentences: list[list[str]],
+    groups: list[int] | None,
+    rng: np.random.Generator,
+) -> tuple[list[list[str]], list[list[str]]]:
+    """Split a window in two at random, keeping each document's sentences together.
+
+    By document, not by sentence. A sentence-level split puts half of every long
+    PIB release in each half, the two halves then share whole documents' worth
+    of phrasing, and the noise floor comes out lower than two real weeks could
+    ever achieve — which is the one direction this estimate must not err in.
+    """
+    if groups is None or len(groups) != len(sentences):
+        groups = list(range(len(sentences)))
+    unique = np.unique(np.asarray(groups))
+    chosen = set(rng.permutation(unique)[: len(unique) // 2].tolist())
+    first = [s for s, g in zip(sentences, groups) if g in chosen]
+    second = [s for s, g in zip(sentences, groups) if g not in chosen]
+    return first, second
+
+
+def noise_controls(
+    baseline: list[list[str]],
+    current: list[list[str]],
+    baseline_groups: list[int] | None,
+    current_groups: list[int] | None,
+    *,
+    dimensions: int,
+    min_frequency: int,
+    min_occurrences: int,
+    random_state: int = 42,
+) -> dict[str, Control]:
+    """The control that makes a drift score interpretable.
+
+    A drift score on its own has no scale. Every word's neighbourhood wobbles
+    from one sample of text to the next, and how much depends on its frequency,
+    its polysemy and how varied the week was — measured on real text, the
+    median word "drifts" about as far between two random halves of the SAME
+    week as between two different weeks. A threshold on the raw score therefore
+    flags hundreds of words, and ranks them by how noisy they are.
+
+    So each window is split into halves and the measurement is repeated at
+    identical sample sizes: four comparisons across the two periods, two within
+    each. A word has changed only if it moves further between periods than it
+    does within one. This is the shuffled-corpus control of Dubossarsky,
+    Weinshall & Grossman (2017), done per term rather than for the corpus.
+    """
+    rng = np.random.default_rng(random_state)
+    b1, b2 = split_by_group(baseline, baseline_groups, rng)
+    c1, c2 = split_by_group(current, current_groups, rng)
+
+    half_frequency = max(3, min_frequency // 2)
+    half_occurrences = max(3, min_occurrences // 2)
+    halves = {
+        name: embed_window(part, dimensions=dimensions, min_frequency=half_frequency,
+                           random_state=random_state)
+        for name, part in (("b1", b1), ("b2", b2), ("c1", c1), ("c2", c2))
+    }
+
+    def scores(a: str, b: str) -> dict[str, float]:
+        x, y = halves[a], halves[b]
+        if not x.terms or not y.terms:
+            return {}
+        return {m.term: m.score for m in measure(x, align(x, y), min_occurrences=half_occurrences)}
+
+    between = [scores("b1", "c1"), scores("b2", "c2"), scores("b1", "c2"), scores("b2", "c1")]
+    within = [scores("b1", "b2"), scores("c1", "c2")]
+
+    out: dict[str, Control] = {}
+    for term in set().union(*between) if between else set():
+        cross = [s[term] for s in between if term in s]
+        same = [s[term] for s in within if term in s]
+        # Both periods must contribute a noise estimate: a term too rare to be
+        # measured within a period is too rare to be claimed across them.
+        if len(cross) < 2 or len(same) < 2:
+            continue
+        b, w = float(np.mean(cross)), float(np.mean(same))
+        out[term] = Control(between=b, within=w, excess=b - w, consistent=min(cross) > max(same))
     return out
 
 

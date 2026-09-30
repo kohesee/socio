@@ -1,14 +1,18 @@
 /**
  * Stage 1 · Collection.
  *
- * Walks the source configurations that are due, pulls records through Bright
- * Data, normalises them, and writes them to the corpus.
+ * Walks the source configurations that are due, pulls records, normalises them,
+ * and writes them to the corpus. Per source, in this order:
  *
- * Without a Bright Data key this stage reads from the bundled corpus in
- * `data/corpus/` instead, replaying it against the real schedule. That is not a
- * mock of the collection layer — the same normalisers, the same deduplication,
- * the same queue — only a different transport. The point is that the whole
- * platform is demonstrable end to end before anyone has signed up to anything.
+ *   1. `PIPELINE_CORPUS_DIR` set → replay that directory's snapshot. This is how
+ *      a fetched real snapshot (`npm run corpus:real`) is analysed reproducibly.
+ *   2. `pib` / `reddit_archive` / `rss` → the open collectors, which read public
+ *      sources directly and need no key.
+ *   3. `scraper_api` / `web_unlocker` → Bright Data, when a key is configured.
+ *   4. Otherwise → the bundled synthetic corpus in `data/corpus/`.
+ *
+ * Replay is not a mock of the collection layer — the same normalisers, the same
+ * deduplication, the same queue — only a different transport.
  */
 
 import { readFile } from "node:fs/promises";
@@ -22,15 +26,31 @@ import {
   collectFromHtml,
   normalizeRecords,
 } from "@/lib/brightdata/collectors";
+import { feedItemToDocument, parseFeed } from "@/lib/collectors/rss";
+import { fetchText } from "@/lib/collectors/http";
+import {
+  fetchRelease,
+  findPridAtDate,
+  listRecentPrids,
+  releaseToDocument,
+  scanReleases,
+} from "@/lib/collectors/pib";
+import { collectReddit } from "@/lib/collectors/reddit";
+import { isRemovedOrBot, nearDuplicateKey } from "@/lib/collectors/text";
+import type { Json } from "@/lib/supabase/database.types";
 import type { DataSource, SourceConfiguration } from "@/lib/supabase/types";
 import { TOPICS } from "../bus";
 import { type PipelineContext, type StageResult, runStage } from "../context";
+
+type DueSource = SourceConfiguration & { source: DataSource };
+
+const OPEN_COLLECTORS = new Set(["pib", "reddit_archive", "rss"]);
 
 /** Sources whose configuration says they are due for collection. */
 async function dueSources(
   context: PipelineContext,
   limit: number,
-): Promise<Array<SourceConfiguration & { source: DataSource }>> {
+): Promise<DueSource[]> {
   const { data, error } = await context.db
     .from("source_configuration")
     .select("*, source:data_source_master!inner(*)")
@@ -41,7 +61,7 @@ async function dueSources(
     .limit(limit);
 
   if (error) throw new Error(`could not read due sources: ${error.message}`);
-  return (data ?? []) as Array<SourceConfiguration & { source: DataSource }>;
+  return (data ?? []) as DueSource[];
 }
 
 /**
@@ -174,28 +194,143 @@ interface CorpusFileRecord {
   topic?: string | null;
   location?: string | null;
   engagement?: number;
+  /** Present in real snapshots; the synthetic corpus is all English. */
+  language?: string;
+  content_type?: CollectedDocument["contentType"];
+  /** Institution or community, never a person. */
+  author?: string | null;
+}
+
+/** Days read back on a source's first live collection, before any cursor exists. */
+const INITIAL_BACKFILL_DAYS = Number(process.env.PIPELINE_BACKFILL_DAYS ?? 7);
+
+/** Comment threads are chosen from posts at least this old; see collectReddit. */
+const THREAD_SETTLE_MS = 48 * 3_600_000;
+
+/** Upper bound on PRIDs probed in one poll, so a long outage cannot stall a tick. */
+const MAX_PRIDS_PER_POLL = 3000;
+
+interface OpenResult {
+  documents: CollectedDocument[];
+  cursor: Record<string, unknown>;
 }
 
 /**
- * Replay a slice of the bundled corpus for one source.
+ * The open collectors: public sources read directly, no key required.
  *
- * Reads `data/corpus/<source_name>.json` and admits the documents that have
- * "happened" by now, given the source's last collection point. Deduplication in
- * the corpus write means replaying an overlapping slice is harmless.
+ * Each returns the documents and the cursor to resume from, so a poll reads
+ * what is new since the last one rather than the whole feed again.
  */
-async function collectSimulated(
+async function collectOpen(context: PipelineContext, config: DueSource): Promise<OpenResult> {
+  const { source } = config;
+  const cursor = (config.collection_cursor ?? {}) as Record<string, unknown>;
+  const now = new Date();
+  const backfillStart = new Date(now.getTime() - INITIAL_BACKFILL_DAYS * 86_400_000);
+
+  if (config.api_type === "pib") {
+    const recent = await listRecentPrids();
+    const latest = recent.length > 0 ? Math.max(...recent) : 0;
+    if (latest === 0) return { documents: [], cursor };
+
+    let from: number;
+    let stride = 1;
+    if (typeof cursor.lastPrid === "number") {
+      // Steady state reads every PRID since the last poll — usually a few
+      // dozen. After a long outage it resumes from the most recent stretch
+      // rather than stalling one tick on thousands of pages.
+      from = Math.max(cursor.lastPrid + 1, latest - MAX_PRIDS_PER_POLL);
+    } else {
+      context.log(`[collect] ${source.source_name}: first run, backfilling ${INITIAL_BACKFILL_DAYS} days`);
+      from = await findPridAtDate(backfillStart, latest);
+      // The whole backfill period, sampled: the stride widens with its length so
+      // the first run costs the same number of requests however far back it
+      // reaches, instead of silently covering only the most recent week.
+      stride = Math.max(2, Math.ceil((latest - from) / MAX_PRIDS_PER_POLL));
+    }
+
+    const releases = await scanReleases({ from, to: latest, stride, concurrency: 4 });
+    // The RSS items are the national releases; fetched directly so the stride
+    // cannot skip them.
+    for (const prid of recent) {
+      if (prid >= from && !releases.some((r) => r.prid === prid)) {
+        const release = await fetchRelease(prid);
+        if (release) releases.push(release);
+      }
+    }
+
+    return {
+      documents: releases
+        .map((release) => releaseToDocument(config.source_id, release))
+        .filter((d): d is CollectedDocument => d !== null),
+      cursor: { ...cursor, lastPrid: latest },
+    };
+  }
+
+  if (config.api_type === "reddit_archive") {
+    const after = typeof cursor.after === "number" ? new Date(cursor.after * 1000) : backfillStart;
+    const threadsAfter =
+      typeof cursor.threadsThrough === "number" ? new Date(cursor.threadsThrough * 1000) : after;
+    // Whole days only, so each day's top threads are chosen once, from the whole day.
+    const settled = now.getTime() - THREAD_SETTLE_MS;
+    const threadsBefore = new Date(Math.floor(settled / 86_400_000) * 86_400_000);
+
+    const documents = await collectReddit(config.source_id, {
+      subreddits: config.discover_keywords,
+      after,
+      before: now,
+      threadsAfter,
+      threadsBefore,
+      threadsPerDay: config.limit_per_input,
+      commentsPerThread: 40,
+      log: context.log,
+    });
+
+    return {
+      documents,
+      cursor: {
+        ...cursor,
+        after: Math.floor(now.getTime() / 1000),
+        threadsThrough: Math.floor(Math.max(threadsBefore.getTime(), threadsAfter.getTime()) / 1000),
+      },
+    };
+  }
+
+  // rss
+  const url = config.collect_urls[0] ?? source.endpoint;
+  const xml = await fetchText(url, { accept: "application/rss+xml, application/atom+xml, text/xml" });
+  const documents = parseFeed(xml)
+    .slice(0, config.limit_per_input)
+    .map((item) =>
+      feedItemToDocument(config.source_id, item, {
+        authorType: authorTypeFor(source),
+        contentType: contentTypeFor(source),
+      }),
+    )
+    .filter((d): d is CollectedDocument => d !== null);
+  return { documents, cursor };
+}
+
+/**
+ * Replay a corpus file for one source.
+ *
+ * Reads `<directory>/<source_name>.json` — the bundled synthetic corpus, or a
+ * real snapshot written by `npm run corpus:real`. Deduplication in the corpus
+ * write means replaying an overlapping slice is harmless.
+ */
+async function collectReplay(
   context: PipelineContext,
-  config: SourceConfiguration & { source: DataSource },
+  config: DueSource,
+  directory: string,
 ): Promise<CollectedDocument[]> {
   const { source } = config;
   const slug = source.source_name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  const path = join(process.cwd(), "data", "corpus", `${slug}.json`);
+  const path = join(directory, `${slug}.json`);
 
   let raw: string;
   try {
     raw = await readFile(path, "utf8");
   } catch {
-    context.log(`[collect] no simulation corpus for "${source.source_name}" (${slug}.json)`);
+    context.log(`[collect] no replay file for "${source.source_name}" (${path})`);
     return [];
   }
 
@@ -207,20 +342,23 @@ async function collectSimulated(
 
   return records
     .filter((record) => record.text && record.text.trim().length >= 40)
+    // Snapshots are replayed through the current filters, so a snapshot taken
+    // before a filter existed does not smuggle past it.
+    .filter((record) => !isRemovedOrBot(record.text))
     .map((record) => ({
-      contentType,
+      contentType: record.content_type ?? contentType,
       contentText: record.text,
       authorType,
       publishDate: new Date(record.published_at),
-      language: source.language,
+      language: record.language ?? source.language,
       sourceUrl: record.url ?? null,
       contentHash: contentHash(source.source_id, record.text),
       metadata: {
         location: record.location ?? source.region ?? null,
         topic: record.topic ?? null,
-        author: null,
+        author: record.author ?? null,
         engagementCount: record.engagement ?? 0,
-        raw: { simulated: true },
+        raw: { replayed_from: slug },
       },
     }));
 }
@@ -233,7 +371,25 @@ async function collectSimulated(
  * rows come back from the insert, and only those get queued — otherwise every
  * collection cycle would re-run NLP over the whole corpus.
  */
+/**
+ * Rows per corpus write. A real source replayed whole is tens of thousands of
+ * documents, and one upsert of all of them is a request body PostgREST rejects.
+ */
+const PERSIST_CHUNK = 500;
+
 async function persist(
+  context: PipelineContext,
+  sourceId: string,
+  documents: CollectedDocument[],
+): Promise<number> {
+  let written = 0;
+  for (let i = 0; i < documents.length; i += PERSIST_CHUNK) {
+    written += await persistChunk(context, sourceId, documents.slice(i, i + PERSIST_CHUNK));
+  }
+  return written;
+}
+
+async function persistChunk(
   context: PipelineContext,
   sourceId: string,
   documents: CollectedDocument[],
@@ -305,24 +461,55 @@ export async function collectStage(context: PipelineContext): Promise<StageResul
     }
 
     const client = getBrightDataClient();
-    const simulated = !client.isConfigured;
+    const replayDirectory = process.env.PIPELINE_CORPUS_DIR?.trim() || null;
+    const syntheticDirectory = join(process.cwd(), "data", "corpus");
 
     let processed = 0;
     let failed = 0;
     const notes: string[] = [];
+    const modes = new Set<string>();
 
     for (const config of configs) {
+      let cursor: Record<string, unknown> | null = null;
       try {
-        const documents = simulated
-          ? await collectSimulated(context, config)
-          : await collectLive(context, config);
+        let documents: CollectedDocument[];
 
-        const written = await persist(context, config.source_id, documents);
+        if (replayDirectory) {
+          modes.add("replay");
+          documents = await collectReplay(context, config, replayDirectory);
+        } else if (OPEN_COLLECTORS.has(config.api_type)) {
+          modes.add("live");
+          const result = await collectOpen(context, config);
+          documents = result.documents;
+          cursor = result.cursor;
+        } else if (client.isConfigured) {
+          modes.add("bright data");
+          documents = await collectLive(context, config);
+        } else {
+          modes.add("simulation");
+          documents = await collectReplay(context, config, syntheticDirectory);
+        }
+
+        // Copies of one text are one voice, however many times it was posted.
+        // Keyed per source, so the same press release quoted on Reddit stays in
+        // both registers. Short texts are exempt: their openings collide by chance.
+        const seen = new Set<string>();
+        const distinct = documents.filter((d) => {
+          if (d.contentText.length < 160) return true;
+          const key = nearDuplicateKey(d.contentText);
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+
+        const written = await persist(context, config.source_id, distinct);
         processed += written;
 
-        if (written > 0) {
-          notes.push(`${config.source.source_name}:${written}`);
-        }
+        const dropped = documents.length - distinct.length;
+        notes.push(
+          `${config.source.source_name}:${written}/${documents.length}` +
+            (dropped > 0 ? ` (${dropped} near-duplicates)` : ""),
+        );
       } catch (error) {
         failed++;
 
@@ -348,7 +535,8 @@ export async function collectStage(context: PipelineContext): Promise<StageResul
       } finally {
         // Advance the schedule whether or not collection succeeded. Leaving
         // next_due_at in the past would make a permanently broken source
-        // monopolise every subsequent tick.
+        // monopolise every subsequent tick. The cursor only moves on success,
+        // so a failed poll resumes from where the last good one stopped.
         await context.db
           .from("source_configuration")
           .update({
@@ -356,6 +544,7 @@ export async function collectStage(context: PipelineContext): Promise<StageResul
             next_due_at: new Date(
               Date.now() + config.collection_frequency * 1000,
             ).toISOString(),
+            ...(cursor ? { collection_cursor: cursor as Json } : {}),
           })
           .eq("configuration_id", config.configuration_id);
       }
@@ -365,7 +554,7 @@ export async function collectStage(context: PipelineContext): Promise<StageResul
       processed,
       failed,
       message:
-        (simulated ? "simulation mode · " : "") +
+        `${[...modes].join("+") || "idle"} · ` +
         (notes.length > 0 ? notes.join(", ") : "no new documents"),
     };
   });

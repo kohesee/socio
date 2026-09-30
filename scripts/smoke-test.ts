@@ -17,7 +17,8 @@
  */
 
 import { config as loadEnv } from "dotenv";
-import { createClient } from "@supabase/supabase-js";
+import { createServerClient } from "@supabase/ssr";
+import { AUTH_STORAGE_KEY } from "@/lib/supabase/internal-url";
 import { isAdmissiblePhrase } from "@/lib/nlp/phrases";
 import { auditStylesheet } from "./palette-audit";
 
@@ -48,7 +49,7 @@ const ROUTES: RouteCheck[] = [
   },
   { path: "/streams", expect: ["Live Streams", "Stage log"] },
   { path: "/topics", expect: ["Topic Evolution", "How to read it"] },
-  { path: "/drift", expect: ["Semantic Drift", "Was used in", "Now used in"] },
+  { path: "/drift", expect: ["Semantic Drift", "Appeared with", "Now appears with", "Beyond noise"] },
   {
     path: "/narrative-gap",
     expect: [
@@ -109,7 +110,28 @@ async function main(): Promise<void> {
   console.log(`Smoke testing ${BASE_URL} as ${EMAIL}\n`);
 
   // ── Sign in and capture the session ───────────────────────────────────────
-  const supabase = createClient(url, anonKey, { auth: { persistSession: false } });
+  //
+  // Signed in through @supabase/ssr itself, with an in-memory cookie jar, so the
+  // cookies sent below are exactly the ones the library would set in a browser.
+  // The previous version rebuilt the cookie by hand (`base64-` + standard
+  // base64 of the session) and every route rejected it: the library encodes
+  // base64url and chunks large values, and a hand-built imitation drifts from
+  // that whenever the library changes.
+  const jar = new Map<string, string>();
+  const supabase = createServerClient(url, anonKey, {
+    // The app's fixed storage key (see internal-url.ts). The default key is
+    // derived from the URL host and is not the cookie the proxy reads.
+    auth: { storageKey: AUTH_STORAGE_KEY },
+    cookies: {
+      getAll: () => [...jar].map(([name, value]) => ({ name, value })),
+      setAll: (cookies) => {
+        for (const { name, value } of cookies) {
+          if (value) jar.set(name, value);
+          else jar.delete(name);
+        }
+      },
+    },
+  });
 
   const { data: auth, error: signInError } = await supabase.auth.signInWithPassword({
     email: EMAIL,
@@ -124,16 +146,10 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  /*
-   * @supabase/ssr stores the session in a cookie named for the project ref,
-   * base64-encoded with a `base64-` prefix. Reconstructing it here lets the
-   * test drive the real middleware and the real RLS path, rather than a mocked
-   * session that would not exercise either.
-   */
-  const projectRef = new URL(url).hostname.split(".")[0] || "127";
-  const cookieName = `sb-${projectRef}-auth-token`;
-  const cookieValue = `base64-${Buffer.from(JSON.stringify(auth.session)).toString("base64")}`;
-  const cookie = `${cookieName}=${cookieValue}`;
+  // Driving the real middleware and the real RLS path, rather than a mocked
+  // session that would exercise neither.
+  const cookieName = [...jar.keys()].join(", ") || "(none set)";
+  const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join("; ");
 
   // ── Check each route ──────────────────────────────────────────────────────
   let failures = 0;

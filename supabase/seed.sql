@@ -10,10 +10,11 @@
 -- its file by slugifying source_name, so renaming a source here without
 -- renaming its file will silently collect nothing.
 --
--- These are `.invalid` endpoints — a reserved TLD that can never resolve. With
--- a Bright Data key configured the platform would try to collect from them and
--- fail honestly, rather than reaching some real site that happened to own the
--- domain. Replace them with real endpoints when moving off simulation.
+-- These are `.invalid` endpoints — a reserved TLD that can never resolve. They
+-- are seeded *paused*: the real sources (PIB and Reddit, registered by the
+-- open-collectors migration) are what the platform observes by default. The
+-- synthetic ones are kept as a regression fixture with known planted findings;
+-- `npm run sources -- synthetic` switches to them.
 -- ============================================================================
 
 -- ── Sources ─────────────────────────────────────────────────────────────────
@@ -21,11 +22,11 @@
 insert into public.data_source_master
   (source_name, source_type, endpoint, language, region, reliability_score, status)
 values
-  ('Ministry of Rural Development',   'government',      'https://example-gov.invalid/rural/releases',    'en', 'IN-KA', 0.95, 'active'),
-  ('Department of Digital Services',  'government',      'https://example-gov.invalid/digital/releases',  'en', 'IN-KA', 0.95, 'active'),
-  ('National Press Service',          'news_media',      'https://example-press.invalid/feed',            'en', 'IN',    0.75, 'active'),
-  ('Citizen Community Forum',         'community_forum', 'https://example-forum.invalid/c/civic',         'en', 'IN-KA', 0.55, 'active'),
-  ('Public Social Feed',              'social_media',    'https://example-social.invalid/search',         'en', 'IN-KA', 0.45, 'active')
+  ('Ministry of Rural Development',   'government',      'https://example-gov.invalid/rural/releases',    'en', 'IN-KA', 0.95, 'paused'),
+  ('Department of Digital Services',  'government',      'https://example-gov.invalid/digital/releases',  'en', 'IN-KA', 0.95, 'paused'),
+  ('National Press Service',          'news_media',      'https://example-press.invalid/feed',            'en', 'IN',    0.75, 'paused'),
+  ('Citizen Community Forum',         'community_forum', 'https://example-forum.invalid/c/civic',         'en', 'IN-KA', 0.55, 'paused'),
+  ('Public Social Feed',              'social_media',    'https://example-social.invalid/search',         'en', 'IN-KA', 0.45, 'paused')
 on conflict (source_name) do nothing;
 
 -- ── Collection configuration ────────────────────────────────────────────────

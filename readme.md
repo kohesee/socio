@@ -90,8 +90,16 @@ npm run db:start
 npm run setup:user
 ```
 
+Fetch eight weeks of real discourse (about 20 minutes, no key needed):
+
 ```bash
-npm run worker -- --bootstrap
+npm run corpus:real
+```
+
+Replay it through the pipeline:
+
+```bash
+PIPELINE_CORPUS_DIR=data/corpus-real npm run worker -- --bootstrap
 ```
 
 ```bash
@@ -101,10 +109,28 @@ npm run dev
 Then open <http://localhost:3000> and sign in with the credentials
 `setup:user` printed.
 
-No Bright Data key is needed. Without one the platform runs in **simulation
-mode**, replaying a bundled synthetic corpus through the real collection,
-analysis and storage code. Every number the dashboard shows is genuine output of
-the genuine pipeline — over invented text.
+### Where the data comes from
+
+The platform observes **real sources by default**, and none of them needs a key:
+
+| Register | Source | How |
+| --- | --- | --- |
+| State | **PIB** — the Government of India's press releases, English | RSS for live polling; release pages by PRID for backfill. Each release names its ministry. |
+| Grassroots | **Reddit** — r/india, r/IndiaSpeaks, r/indianews and seven metro subreddits | The [Arctic Shift](https://arctic-shift.photon-reddit.com) archive, which can be queried by date. Self posts plus comments on each day's busiest threads; link posts are excluded because their text is a copied headline. |
+| Press | The Hindu national RSS | Live only; kept out of register comparisons |
+
+Without `PIPELINE_CORPUS_DIR` the worker collects live, backfilling
+`PIPELINE_BACKFILL_DAYS` on first run. A snapshot exists so analysis can be
+rerun on identical text. It is gitignored: Reddit content belongs to its
+authors, and is rebuilt from the public archive rather than redistributed.
+
+Non-English documents (about 5% of Reddit: Hinglish, Devanagari, Bengali) are
+stored verbatim and **not analysed** — the sentiment lexicon, stopwords and POS
+tagger are English, and on romanised Hindi they produce confident nonsense
+rather than an error.
+
+The synthetic corpus with planted findings is still there as a regression
+fixture: `npm run sources -- synthetic`, then `npm run worker -- --bootstrap`.
 
 ---
 
@@ -112,7 +138,7 @@ the genuine pipeline — over invented text.
 
 | Layer | Implementation |
 | --- | --- |
-| Collection | Bright Data Scraper API + Web Unlocker, with a simulation fallback |
+| Collection | PIB + Reddit (Arctic Shift) + RSS, keyless; Bright Data optional; snapshot replay |
 | Streaming | **Apache Kafka**, or a Postgres queue — one interface, pick by env var |
 | NLP | Tokenisation, TF-IDF, rule-based sentiment, gazetteer entity extraction |
 | Topics | NMF over **sliding windows**, fitted on shared vocabulary, matched across windows |
@@ -144,6 +170,9 @@ The reasoning behind that is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `npm run kafka:up` / `kafka:down` | Local Kafka broker + web UI on :8080 |
 | `npm run test:kafka` | Integration-test the Kafka driver (publish, ack, retry, DLQ) |
 | `npm run corpus` | Regenerate the simulation corpus |
+| `npm run corpus:real` | Fetch real PIB + Reddit text into `data/corpus-real/` (`--days N`) |
+| `npm run sources -- real\|synthetic` | Choose which sources are active |
+| `npm run probe` | Run topics, drift and lexicon over a snapshot without the database |
 | `npm run diagnose -- gateway` | Full drift ranking + a term's neighbours per window |
 | `npm run smoke` | Sign in and assert every route renders |
 | `npm run typecheck` | `tsc --noEmit` |
@@ -201,8 +230,29 @@ using it at once and correctly conclude that nothing crossed.
 
 ## Verifying it works
 
+### On real text
+
+`npm run probe` runs the modelling code over the snapshot without the
+database, and prints what the dashboard would show next to the measurements
+that say whether to believe it. The first run on real data is why most of the
+analytical layer was changed; these are the before/after numbers for the week
+of 16 September 2026 (r/india, r/IndiaSpeaks and r/indianews: 1,258 public
+documents; 198 PIB releases. Drift rows use the full snapshot, cities included):
+
+| Stage | Before (tuned on synthetic text) | After |
+| --- | --- | --- |
+| Drift | 717 of 817 nouns flagged. Top: `exercise`, `history`, `paper` | Noise-controlled: `reservation` (legislative seats → caste, merit), `seats` (reserved → elections), `amazon` (couriers → Swiggy, Zomato) |
+| Topics | One topic held 168 of 198 official documents (`shri, minister, 2026, september`); the rest were public-only | Every topic has both registers: education, language policy, tax, defence, AI and data |
+| Lexicon | 776 "emerging" terms led by `can't, right, good, life, parents` | 41, led by `upi` (74 documents vs 12 in the prior three weeks), `mdr`, `merchants`, `npci`, `charges` — the UPI merchant-charge dispute |
+| Adoption | 144 terms "adopted by the state": `able, another, around` | 0 — none met the rule, which is the honest answer for that week |
+
+`pipeline/tests/test_real_data_guards.py` pins each of these failures with a
+small constructed input, so they cannot quietly return.
+
+### On the synthetic fixture
+
 The simulation corpus has three phenomena planted at known positions. A correct
-pipeline recovers all three, and that is the project's regression test:
+pipeline recovers all three:
 
 | Planted | Where | Recovered as |
 | --- | --- | --- |
@@ -273,6 +323,16 @@ somebody's real site.
 
 Worth reading before presenting any of this as a finding.
 
+**"Emerging" means rising, not merely informal.** A term enters the lexicon when
+its share of public documents rises significantly against the previous three
+weeks (z ≥ 3, because thousands of terms are tested per window) and the public
+uses it more than the state. Measured in documents, not tokens. The first three
+weeks of any corpus only build the baseline and report nothing.
+
+**Documents are very unequal in length.** A PIB release has a median of ~260
+content words, a Reddit post ~13. Topic fitting weights each register's rows
+equally; the lexicon counts documents; neither is fully immune to the gap.
+
 **The simulated corpus still produces a high narrative gap**, around 0.85 where a
 real corpus would be lower. Template-generated registers share less surface text
 than real ones do. The metric is behaving correctly; the fixture is extreme.
@@ -296,6 +356,16 @@ to sound positive, so state text reliably scores higher than public text about
 the identical event. The platform therefore reports the two series separately and
 never subtracts one from the other. A "sentiment gap" number would present a
 convention of bureaucratic prose as a fact about public mood.
+
+**Every word drifts, a little, all the time.** Between two random halves of
+the same real week, a typical noun's neighbourhood "drifts" 0.74 by the local
+measure; between two different weeks, 0.79. A threshold on the raw score is
+therefore a threshold on noise. Each detection is now measured against the
+term's own noise floor — the same comparison between halves of one window, at
+matched sample size — and flagged only if every cross-period comparison beats
+every same-period one by a margin (`PIPELINE_DRIFT_MIN_EXCESS`, default 0.2).
+Drift is measured on grassroots text by default; pooled with PIB, a word's
+neighbourhood mostly moves with which ministries happened to publish that week.
 
 **A drift score is not evidence that a word's meaning changed.** A term can score
 highly because the *topic* it lives in moved — a word tied to one news event

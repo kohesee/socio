@@ -40,6 +40,9 @@ yarn-error.log*
 # local pipeline artifacts
 /.cache
 /data/snapshots
+# Real-data snapshots (npm run corpus:real). Reddit content belongs to its
+# authors; the snapshot is rebuilt from the public archive, not redistributed.
+/data/corpus-real
 
 # source reference material
 # The mockup and the specification are tracked deliberately — they are the

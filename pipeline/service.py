@@ -34,11 +34,12 @@ from contextlib import asynccontextmanager
 
 import numpy as np
 from fastapi import FastAPI
+from scipy.sparse import csr_matrix
 from pydantic import BaseModel, Field
 
 from . import drift, dtm
 from .entities import extract_phrases
-from .vectorise import vectorise
+from .vectorise import register_weights, vectorise
 
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 
@@ -116,8 +117,9 @@ def fit_topics(request: TopicRequest) -> dict:
     if vectorised.matrix.shape[1] == 0:
         return {"ok": False, "error": "no terms survived vectorisation"}
 
+    weights = register_weights(request.registers)
     model = dtm.fit(
-        vectorised.matrix,
+        csr_matrix(vectorised.matrix.multiply(weights[:, None])),
         vectorised.terms,
         request.nTopics,
         previous_h=np.asarray(request.previousH, dtype=np.float64) if request.previousH else None,
@@ -126,6 +128,10 @@ def fit_topics(request: TopicRequest) -> dict:
         free_rows=request.freeRows,
         random_state=request.randomState,
     )
+
+    # Undo the weighting on W, so memberships and topic mass describe documents
+    # rather than the weights. See vectorise.register_weights.
+    model.w = model.w / weights[:, None]
 
     return {
         "ok": True,
@@ -179,11 +185,41 @@ def extract(request: PhraseRequest) -> dict:
     }
 
 
+class NounRequest(BaseModel):
+    """Candidate terms, each with sentences in which it occurs."""
+
+    contexts: dict[str, list[str]]
+
+
+@app.post("/noun_terms")
+def noun_terms(request: NounRequest) -> dict:
+    """Which candidate single-word terms behave as nouns in their own sentences.
+
+    The lexicon stage's candidates are chosen statistically, and on real text a
+    rise in usage says nothing about part of speech: "especially", "personally"
+    and "crowded" all rose in some week, entered the lexicon, and were then
+    reported as adopted by the state. Emerging vocabulary worth tracking is
+    names and coinages — nouns — which is the same restriction drift applies.
+    """
+    if not _models_ready:
+        return {"ok": False, "error": "the POS model is not loaded"}
+    sentences = [s.lower().split() for texts in request.contexts.values() for s in texts]
+    nouns = drift.noun_vocabulary(sentences, sample=len(sentences))
+    return {"ok": True, "nouns": sorted(t for t in request.contexts if t in nouns)}
+
+
 class DriftRequest(BaseModel):
     """Two windows of tokenised sentences, baseline first."""
 
     baseline: list[list[str]]
     current: list[list[str]]
+    #: Which document each sentence came from, so the noise control can split a
+    #: window by document. Optional: without it the split is by sentence, which
+    #: underestimates the noise floor.
+    baselineGroups: list[int] | None = None
+    currentGroups: list[int] | None = None
+    #: Run the split-half noise control. See drift.noise_controls.
+    control: bool = True
     minOccurrences: int = 10
     #: Embedding vocabulary is deliberately wider than the reporting threshold:
     #: Procrustes is fitted on shared terms, so a narrow vocabulary means a
@@ -244,6 +280,30 @@ def detect_drift(request: DriftRequest) -> dict:
             nouns_kept = len(nouns)
             measurements = [m for m in measurements if m.term in nouns]
 
+    controls: dict[str, drift.Control] = {}
+    if request.control:
+        controls = drift.noise_controls(
+            request.baseline,
+            request.current,
+            request.baselineGroups,
+            request.currentGroups,
+            dimensions=request.dimensions,
+            min_frequency=request.minFrequency,
+            min_occurrences=request.minOccurrences,
+            random_state=request.randomState,
+        )
+        # Ranked by how far a word moved beyond its own noise, not by the raw
+        # score — which ranks words by how noisy they are.
+        measurements.sort(
+            key=lambda m: controls[m.term].excess if m.term in controls else -1.0,
+            reverse=True,
+        )
+
+    def control_fields(term: str) -> dict:
+        c = controls.get(term)
+        if c is None:
+            return {"between": None, "noiseFloor": None, "excess": None, "consistent": False}
+        return {"between": c.between, "noiseFloor": c.within, "excess": c.excess, "consistent": c.consistent}
 
     return {
         "ok": True,
@@ -256,6 +316,7 @@ def detect_drift(request: DriftRequest) -> dict:
                 "currentCount": m.current_count,
                 "baselineNeighbours": m.baseline_neighbours,
                 "currentNeighbours": m.current_neighbours,
+                **control_fields(m.term),
             }
             for m in measurements
         ],
@@ -272,6 +333,7 @@ def detect_drift(request: DriftRequest) -> dict:
             },
         },
         "nounsKept": nouns_kept,
+        "controlled": len(controls),
         "baselineTerms": len(base.terms),
         "currentTerms": len(current.terms),
         "sharedTerms": shared,

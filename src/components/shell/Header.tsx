@@ -60,7 +60,7 @@ export function Header({
             color: "var(--status-warning)",
             borderColor: "color-mix(in srgb, var(--status-warning) 22%, transparent)",
           }}
-          title="No Bright Data API key is configured. The corpus is the bundled synthetic dataset, not live collection — see the README."
+          title="The active sources are the bundled synthetic dataset, not real collection — see the README."
         >
           <span
             className="h-1.5 w-1.5 rounded-full"

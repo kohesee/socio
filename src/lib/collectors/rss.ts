@@ -8,7 +8,7 @@
  */
 
 import { contentHash, type CollectedDocument } from "@/lib/brightdata/collectors";
-import type { AuthorType, ContentType } from "@/lib/supabase/types";
+import type { AuthorType, ContentType } from "@/lib/db/types";
 import { decodeEntities, detectLanguage, htmlToText } from "./text";
 
 export interface FeedItem {

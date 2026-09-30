@@ -8,8 +8,9 @@
  *                               Use this after seeding a fresh corpus.
  *   npm run worker -- --only collect,nlp
  *
- * Holds the service role key, so it is the only process that writes to the
- * corpus and the analytical tables. See lib/supabase/admin.ts.
+ * Connects as the database owner, which row-level security does not restrict,
+ * so it is the only process that writes to the corpus and the analytical
+ * tables. See lib/db/index.ts.
  */
 
 import { config as loadEnv } from "dotenv";

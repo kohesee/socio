@@ -113,8 +113,8 @@ export default async function StreamsPage() {
                 usingKafka
                   ? { label: "Kafka", note: "consumer groups · offsets · DLQ" }
                   : { label: "Queue", note: "claim · lease · retry" },
-                { label: "NLP", note: "sentiment · entities · TF-IDF" },
-                { label: "NMF", note: "dynamic topics" },
+                { label: "NLP", note: "sentiment · entities · embeddings" },
+                { label: "e5 + LEACE", note: "dynamic topics" },
                 { label: "PPMI-SVD", note: "semantic drift" },
                 { label: "Analytics", note: "narrative gap" },
               ].map((stage, index, all) => (

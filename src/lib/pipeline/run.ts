@@ -1,4 +1,3 @@
-import { waitForAiService } from "@/lib/pipeline/python";
 /**
  * Pipeline orchestration.
  *
@@ -14,8 +13,9 @@ import { waitForAiService } from "@/lib/pipeline/python";
  * source stops the drift detector from running on the corpus already collected.
  */
 
-import { createAdminClient } from "@/lib/supabase/admin";
-import { type StreamBus, PostgresStreamBus } from "./bus";
+import { db as ownerDb } from "@/lib/db";
+import { waitForAiService } from "@/lib/pipeline/python";
+import type { StreamBus } from "./bus";
 import { KafkaStreamBus } from "./kafka-bus";
 import { type PipelineContext, loadConfig, slidingWindows, toDateString } from "./context";
 import { collectStage } from "./stages/collect";
@@ -49,18 +49,17 @@ export interface TickSummary {
  * top of kafka-bus.ts: Postgres buys transactional enqueue-with-write, Kafka
  * buys independent consumer groups, replay and horizontal scale.
  */
-export function createBus(db: ReturnType<typeof createAdminClient>): {
-  bus: StreamBus;
-  driver: "kafka" | "postgres";
-} {
-  const brokers = (process.env.KAFKA_BROKERS ?? "")
+/**
+ * The Kafka bus. Mandatory: there is no fallback queue.
+ *
+ * Defaults to the host listener of the compose broker, so `npm run worker`
+ * against `docker compose up kafka` works without configuration.
+ */
+export function createBus(): { bus: StreamBus; driver: "kafka" } {
+  const brokers = (process.env.KAFKA_BROKERS ?? "localhost:29092")
     .split(",")
     .map((b) => b.trim())
     .filter(Boolean);
-
-  if (brokers.length === 0) {
-    return { bus: new PostgresStreamBus(db), driver: "postgres" };
-  }
 
   const username = process.env.KAFKA_SASL_USERNAME;
   const password = process.env.KAFKA_SASL_PASSWORD;
@@ -88,12 +87,11 @@ export function createBus(db: ReturnType<typeof createAdminClient>): {
 
 export function createContext(
   options: { log?: (message: string) => void } = {},
-): PipelineContext & { driver: "kafka" | "postgres" } {
-  const db = createAdminClient();
-  const { bus, driver } = createBus(db);
+): PipelineContext & { driver: "kafka" } {
+  const { bus, driver } = createBus();
 
   return {
-    db,
+    db: ownerDb(),
     bus,
     driver,
     config: loadConfig(),
@@ -222,11 +220,13 @@ export async function runBootstrap(
     totalAnalysed += result.processed;
     totalFailed += result.failed;
 
-    // An empty queue is the exit condition. A batch that processed nothing but
-    // did not report skipped means every document in it failed, and continuing
-    // would just cycle the same poisoned messages until their attempt budgets
-    // run out.
-    if (result.skipped || result.processed === 0) break;
+    // Only an empty queue ends the drain. A batch can legitimately process
+    // nothing — every document in it non-English, or stale messages naming
+    // documents that no longer exist — and stopping there left 47,000 real
+    // documents unanalysed on the first Postgres + Kafka run. Poisoned
+    // messages cannot spin here either: a failed document is nacked, retried a
+    // bounded number of times and dead-lettered, and maxBatches bounds the loop.
+    if (result.skipped) break;
 
     if (batches > 0 && batches % 5 === 0) {
       context.log(`[bootstrap] ${totalAnalysed} documents analysed so far…`);
@@ -347,16 +347,12 @@ const WINDOWED_STAGES = [
 async function historicalWindows(context: PipelineContext): Promise<Date[]> {
   const { windowDays, windowStepDays } = context.config;
 
-  const { data, error } = await context.db
-    .from("digital_content_master")
-    .select("publish_date")
-    .order("publish_date", { ascending: true })
-    .limit(1);
+  const first = await context.db.one<{ start: string | null }>(
+    "select min(publish_date) as start from digital_content_master",
+  );
+  if (!first?.start) return [];
 
-  if (error) throw new Error(`could not determine corpus start: ${error.message}`);
-  if (!data || data.length === 0) return [];
-
-  return slidingWindows(new Date(data[0].publish_date), windowDays, windowStepDays);
+  return slidingWindows(new Date(first.start), windowDays, windowStepDays);
 }
 
 /**

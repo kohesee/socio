@@ -43,9 +43,14 @@ Three lists, kept separate because they answer different questions.
 
 ---
 
-## 2 · TF-IDF
+## 2 · TF-IDF (per-document keywords only)
 
 `src/lib/nlp/tfidf.ts`
+
+Used only to rank each document's own keywords for display and for the state
+rhetoric table. Topics no longer use it (§4). IDF is computed over the NLP
+batch, so a document's keywords depend slightly on which documents it was
+batched with; nothing cross-document is computed from them.
 
 Smoothed IDF, `log((1 + N) / (1 + df)) + 1` — the scikit-learn convention. The
 smoothing matters because the corpus is streamed: a term appearing in every
@@ -90,95 +95,115 @@ kind of number as one over nine hundred.
 
 ## 4 · Dynamic topic modelling
 
-`src/lib/nlp/topics.ts`, `src/lib/pipeline/stages/topics.ts`
+`pipeline/topics.py`, `pipeline/store.py`, `src/lib/pipeline/stages/topics.ts`;
+tests in `pipeline/tests/test_topics.py`
 
-### NMF over LDA
+### Why not TF-IDF and NMF any more
 
-Non-negative matrix factorisation decomposes the TF-IDF matrix V (docs × terms)
-into W (docs × k) and H (k × terms) with V ≈ W·H, via Lee & Seung multiplicative
-updates. Non-negativity is what makes the output readable: a topic is always a
-list of words that belong together, never words subtracted from each other.
+The first model factorised a TF-IDF matrix per window (NMF with a temporal
+prior on the topic-term matrix). On real text it had three problems that more
+tuning could not fix, because they came from the representation:
 
-LDA is the more common choice and is generative, which is a real advantage. It
-is not used here because its Gibbs sampler converges slowly on the short, noisy
-documents that dominate this corpus, and because it is stochastic between runs in
-a way that makes topic identity unstable. NMF on TF-IDF is deterministic given a
-seed and converges in a few hundred iterations.
+- **Words, not meanings.** A topic was a set of words that co-occurred in one
+  week's documents. "Tanker", "water supply" and "pani nahi aaya" share no
+  vocabulary, so the same subject split into several topics, and a subject
+  whose wording shifted between weeks was retired and reborn.
+- **Register first.** Official and public writing differ in nearly every word
+  that is not a subject noun, so the factorisation found who was writing before
+  what they were writing about. The fix was to fit on vocabulary both registers
+  use at comparable rates — which threw away most of the vocabulary, and left
+  the few state-only subjects with nothing to be named by.
+- **Frequency, not subject.** On Reddit-scale weeks the topics were dominated
+  by whatever the public repeated most that week.
 
-Every product in the update is ordered to avoid materialising the dense
-docs × terms reconstruction: `WᵀW` and `HHᵀ` are both k × k, so the large
-dimension is only ever touched through V's sparse rows.
+### The model
 
-### What makes it *dynamic*
+Each document is embedded once with `intfloat/multilingual-e5-large`
+(`passage:` prefix, mean-pooled, L2-normalised) and stored in
+`digital_content_master.embedding`; the NLP stage embeds each batch as it
+analyses it, and the topic stage embeds anything still missing. A window's fit
+then reads vectors instead of re-encoding documents, and the service reads them
+from the table rather than receiving tens of megabytes of floats per window.
 
-The corpus is cut into weekly windows and each is factorised independently. A
-topic that persists comes back with different axes, a different index and often a
-different label, so identity has to be re-established.
+A window is fitted in three steps.
 
-The factorisation carries the previous window's topics into the next as a prior:
+1. **Register erasure.** LEACE (Belrose et al. 2023) is fitted on the window's
+   documents with register as the concept, and applied to every embedding. It
+   is the least-squares-optimal affine map after which no linear classifier can
+   predict register. This is the embedding counterpart of the old
+   shared-vocabulary restriction, without discarding anything.
+2. **Weighted k-means with a centroid prior.** Documents are weighted so each
+   register has equal total mass — a week is ~150 releases to ~5,500 public
+   documents, and unweighted the state could only form topics out of what the
+   public left unexplained. Equal mass needs the smaller register to have 100
+   documents in the window; below that its share shrinks in proportion. PIB
+   has no releases for 3–9 August in the snapshot, and with equal mass
+   regardless a window of 13 releases gave each the weight of 200 posts:
+   single releases took rows of their own and the public collapsed into two
+   topics. Each row that a live topic owns starts at that
+   topic's centroid from the previous window and is re-estimated as
 
-```
-min_{W,H >= 0}  ||V_t - W_t H_t||^2_F  +  lambda ||H_t - H_{t-1}||^2_F
-```
+   ```
+   c_k = (Σ_{i in k} w_i x_i  +  λ m̄ c_k^prev) / (Σ_{i in k} w_i  +  λ m̄)
+   ```
 
-The second term is the evolution prior. Topics may move, and movement costs.
-`lambda` is the counterpart of `1/sigma^2` in Blei & Lafferty's state-space
-formulation: at 0 this is an independent Lee & Seung fit, and at large values
-topics are pinned nearly still.
+   — the posterior mean under a Gaussian prior on last window's centroid,
+   worth λ = 0.35 of a typical topic's mass m̄. Free rows are seeded by
+   k-means++ away from the anchored ones, the best of five restarts is kept, and
+   iteration stops once under 0.5% of documents change topic.
+3. **Labels.** Each topic's keywords are the words most over-represented in its
+   documents by z-scored log odds of document frequency (Monroe, Colaresi &
+   Quinn 2008), computed within each register — the topic's state documents
+   against the window's other state documents, and likewise for the public —
+   and combined by Stouffer's method. A register's filler is as common inside a
+   topic as outside it among that register's documents, so "shri" and
+   "hon'ble" cannot name a topic, while "rozgar" can name a state-only one.
+   Terms must reach z ≥ 1.96.
 
-The multiplicative update follows from splitting the gradient into its positive
-and negative parts:
+Centroids are stored raw (unerased) in `topic_master.centroid` and erased with
+the current window's eraser when used. LEACE is affine, so the erased mean of a
+set is the erasure of its raw mean; storing raw keeps last week's centroid
+meaningful when this week's eraser differs slightly.
 
-```
-H <- H * (W^T V + lambda H_prev) / (W^T W H + lambda H + eps)
-```
+### Identity, birth and death
 
-Both added terms are non-negative, so non-negativity is preserved without a
-projection step, and at `lambda = 0` it reduces exactly to the original rule —
-which `scripts/test-dtm.ts` asserts byte-for-byte rather than assuming.
+Unchanged from the NMF model, because they were answers to this project's
+problems rather than to NMF's. Row *i* of this window's fit continues row *i* of
+the last, so each live topic owns a row (`topic_master.model_row`) for life, and
+identity is a lookup rather than a similarity guess. The rank carries three
+spare rows so a new subject has somewhere to form; a spare row becomes a topic
+only when it holds at least 12 documents, and 4% of **either register's**
+documents that week (and at least 6 of them). A share of the whole window let a
+subject the state spent a fifth of its releases on go unrecorded because the
+public did not discuss it — the first real run of this model dropped half a
+week's releases that way.
+Topics with no documents for three window spans retire and free their row.
 
-**Why this matters more than smoothness.** The obvious benefit is that topics
-evolve instead of being refitted. The larger one is that topic identity stops
-being a guess. Row *i* of `H_t` is the successor of row *i* of `H_{t-1}` by
-construction, so each live topic owns a row of the model (`topic_master.model_row`)
-and keeps it for life. Nothing downstream has to reconstruct which new topic
-corresponds to which old one by comparing outputs that refitting has already
-degraded. Cosine matching survives only as a fallback, for a topic that retired
-and returned.
+### What the tests check
 
-**Birth and death.** A fixed-rank factorisation whose every row is held cannot
-represent a new subject — the model can only deform what it has. The first
-dynamic run showed this exactly: all twelve topics tracked all thirty-five
-windows, and nothing new appeared in ten weeks of corpus. Perfect stability is
-a poor result for a platform meant to catch emerging concerns. So the rank
-carries spare unanchored rows, and a spare row becomes a topic only when it
-holds a real share of the window's documents — NMF puts mass in every row it is
-given, so persisting them unconditionally created three topics per window until
-the rank ceiling, which is birth with nothing born. Retirement frees the row
-again.
+`pipeline/tests/test_topics.py` builds windows in which every document is a
+subject direction plus a strong register-style direction plus noise, with the
+public outnumbering the state as in real weeks, and checks that topics recover
+subjects (purity > 0.95) while the same data clustered without erasure puts the
+state in topics of its own; that a topic keeps its row across windows under the
+prior; that a new subject forms in a free row; that labels name subjects, not
+register filler, including for a state-only topic; and that documents without
+an embedding get no topic.
 
-**Measured effect.** Against the same corpus, replacing independent fits plus
-post-hoc matching with this:
+**Limitation.** The eraser is fitted on the window, so a subject only one
+register discusses is register information too, and part of it is erased with
+the style. At a realistic share — a state-only subject a seventh or a quarter of
+the week's releases — it still gets its own topic; at nearly half of them the
+eraser can merge it into a neighbouring subject.
 
-| | before | after |
-|---|---|---|
-| live topics | ~26 | 18 |
-| mean timeline length | fragmented | 33.6 of 35 windows |
-| shortest timeline | 1 point | 27 points |
-| topics "emerging" | 36 | 6 |
+### On the real corpus
 
-The emergence figure falling is the improvement, not a regression. Most of the
-earlier 36 were the same subjects being rediscovered under new identities
-because nothing carried them across windows — churn counted as emergence. The
-six that remain persisted into later windows.
-
-**What this is and is not.** This is the NMF formulation of dynamic topic
-modelling (Saha & Sindhwani 2012; Greene & Cross 2016, who apply it to political
-text). It is not Blei & Lafferty's LDA-DTM, which chains multinomial natural
-parameters through a Gaussian state space and infers them with variational
-Kalman smoothing. The NMF form fits the TF-IDF pipeline this platform already
-runs on, and gives the same three properties: chained topics, a tunable
-evolution rate, and birth and death.
+One week (18–24 September, partly analysed at the time: 3,352 documents) gave
+topics such as *UPI, pay, MDR, credit card* (26 state, 216 public documents),
+*awareness, hospital, rabies, campaign* (31 / 30), *youth, rozgar, appointment
+letters* (17 / 4), *Modi, PMO, wishes* (23 / 2), and on the public side city
+recommendations, national politics (*BJP, caste, Hindi*) and moral argument —
+subjects, and several shared between the registers.
 
 ### Coherence
 
@@ -189,28 +214,6 @@ would flatter junk topics.
 
 Negative coherence is surfaced in the UI in warning colour, because a topic whose
 words never appear together is not a theme.
-
-### Fitting on real text: balance
-
-Two changes after the first run on real data, where one topic held 168 of a
-week's 198 PIB releases and every other topic was public-only:
-
-- **Shared vocabulary means comparable rates, not mere presence.** A term is
-  shared if it is in ≥ 3 documents of each register **and** its document rate in
-  one register is at most 8× its rate in the other (`MAX_RATE_RATIO`). "Shri" is
-  in 70% of PIB releases and 0.3% of Reddit posts; it passed the old test and
-  defined the register-sized topic. Pure numbers ("2026") are no longer tokens.
-- **Each register has equal weight in the fit.** A real week is ~5,500 public
-  documents to ~200 official ones, and NMF minimises squared error summed over
-  documents, so the majority register decides the topics. Rows are scaled by
-  √(N / (2·N_register)) before factorising and W is unscaled afterwards
-  (`vectorise.register_weights`), so memberships are unaffected.
-
-After both, every topic that week held documents from both registers.
-
-A document with no weight on any topic is now unassigned (index −1). It was
-previously assigned to topic 0 — `argmax` of a zero row — which padded the
-first topic with every document the model could not place.
 
 ---
 

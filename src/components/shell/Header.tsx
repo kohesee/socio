@@ -16,6 +16,7 @@
 import { useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
 import Link from "next/link";
+import { signOut } from "@/app/auth-actions";
 import { Wordmark } from "./Wordmark";
 
 export function Header({
@@ -107,6 +108,12 @@ export function Header({
       >
         {initials}
       </div>
+
+      <form action={signOut}>
+        <button type="submit" className="btn btn-secondary text-xs" title="End this session">
+          Sign out
+        </button>
+      </form>
     </header>
   );
 }

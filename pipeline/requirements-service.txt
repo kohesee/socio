@@ -6,3 +6,6 @@ fastapi>=0.110
 uvicorn[standard]>=0.27
 pydantic>=2.0
 transformers>=4.40
+# The topic stage reads and writes stored document embeddings directly.
+psycopg[binary,pool]>=3.1
+python-dotenv>=1.0

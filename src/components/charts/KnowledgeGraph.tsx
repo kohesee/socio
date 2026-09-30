@@ -33,7 +33,7 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from "d3-force";
-import type { KnowledgeGraphEdgeRow } from "@/lib/supabase/types";
+import type { KnowledgeGraphEdgeRow } from "@/lib/db/types";
 
 interface GraphNode extends SimulationNodeDatum {
   id: string;

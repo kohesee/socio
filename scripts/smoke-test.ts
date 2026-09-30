@@ -17,13 +17,15 @@
  */
 
 import { config as loadEnv } from "dotenv";
-import { createServerClient } from "@supabase/ssr";
-import { AUTH_STORAGE_KEY } from "@/lib/supabase/internal-url";
-import { isAdmissiblePhrase } from "@/lib/nlp/phrases";
-import { auditStylesheet } from "./palette-audit";
-
 loadEnv({ path: ".env.local" });
 loadEnv({ path: ".env" });
+
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { verifyPassword } from "@/lib/auth/password";
+import { SESSION_COOKIE } from "@/lib/auth/session-cookie";
+import { asAccount, db, pool } from "@/lib/db";
+import { isAdmissiblePhrase } from "@/lib/nlp/phrases";
+import { auditStylesheet } from "./palette-audit";
 
 function arg(name: string, fallback: string): string {
   const index = process.argv.indexOf(`--${name}`);
@@ -49,6 +51,7 @@ const ROUTES: RouteCheck[] = [
   },
   { path: "/streams", expect: ["Live Streams", "Stage log"] },
   { path: "/topics", expect: ["Topic Evolution", "How to read it"] },
+  { path: "/research", expect: ["Who moves whose meaning", "Where the registers mean different things"] },
   { path: "/drift", expect: ["Semantic Drift", "Appeared with", "Now appears with", "Beyond noise"] },
   {
     path: "/narrative-gap",
@@ -99,57 +102,31 @@ function serverRenderedDom(html: string): string {
 }
 
 async function main(): Promise<void> {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-  if (!url || !anonKey) {
-    console.error("NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY must be set.");
-    process.exit(1);
-  }
-
   console.log(`Smoke testing ${BASE_URL} as ${EMAIL}\n`);
 
   // ── Sign in and capture the session ───────────────────────────────────────
   //
-  // Signed in through @supabase/ssr itself, with an in-memory cookie jar, so the
-  // cookies sent below are exactly the ones the library would set in a browser.
-  // The previous version rebuilt the cookie by hand (`base64-` + standard
-  // base64 of the session) and every route rejected it: the library encodes
-  // base64url and chunks large values, and a hand-built imitation drifts from
-  // that whenever the library changes.
-  const jar = new Map<string, string>();
-  const supabase = createServerClient(url, anonKey, {
-    // The app's fixed storage key (see internal-url.ts). The default key is
-    // derived from the URL host and is not the cookie the proxy reads.
-    auth: { storageKey: AUTH_STORAGE_KEY },
-    cookies: {
-      getAll: () => [...jar].map(([name, value]) => ({ name, value })),
-      setAll: (cookies) => {
-        for (const { name, value } of cookies) {
-          if (value) jar.set(name, value);
-          else jar.delete(name);
-        }
-      },
-    },
-  });
-
-  const { data: auth, error: signInError } = await supabase.auth.signInWithPassword({
-    email: EMAIL,
-    password: PASSWORD,
-  });
-
-  if (signInError || !auth.session) {
-    console.error(
-      `Could not sign in: ${signInError?.message ?? "no session returned"}\n` +
-        `Run \`npm run setup:user\` first.`,
-    );
+  // The password is checked exactly as the sign-in action checks it, then a
+  // session row is minted the way createSession() mints one. Server actions
+  // cannot be called from a script, so this is as close to the browser path as
+  // a script gets — and everything after it (the proxy, the layout's session
+  // lookup, the RLS-scoped queries) is the real thing.
+  const account = await db().one<{ id: string; encrypted_password: string }>(
+    "select id, encrypted_password from auth.users where lower(email) = lower($1)",
+    [EMAIL],
+  );
+  if (!account || !(await verifyPassword(PASSWORD, account.encrypted_password))) {
+    console.error(`Could not sign in as ${EMAIL}. Run \`npm run setup:user\` first.`);
     process.exit(1);
   }
 
-  // Driving the real middleware and the real RLS path, rather than a mocked
-  // session that would exercise neither.
-  const cookieName = [...jar.keys()].join(", ") || "(none set)";
-  const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join("; ");
+  const token = randomBytes(32).toString("base64url");
+  await db().query(
+    "insert into auth.sessions (token_hash, user_id, expires_at) values ($1, $2, now() + interval '1 hour')",
+    [createHash("sha256").update(token).digest("hex"), account.id],
+  );
+  const cookieName = SESSION_COOKIE;
+  const cookie = `${SESSION_COOKIE}=${token}`;
 
   // ── Check each route ──────────────────────────────────────────────────────
   let failures = 0;
@@ -219,13 +196,13 @@ async function main(): Promise<void> {
   // ── No analytical table may be readable without a session ────────────────
   //
   // The migration guards this structurally, but a policy can also be written
-  // permissively by accident. This checks the actual HTTP surface with nothing
-  // but the publishable key — which is what an attacker has, since it ships in
-  // the browser bundle.
+  // permissively by accident. The browser has no database access at all now,
+  // so the exposure path is the web application querying as an account that
+  // is not a researcher: every query below runs as the `authenticated` role
+  // with an account id no researcher row points at, and must see nothing.
   //
   // `topic_register_vocabulary` is listed first because it shipped readable:
-  // the policy was added and the ALTER that enables RLS was not, so the policy
-  // had no effect and anonymous requests returned rows.
+  // the policy was added and the ALTER that enables RLS was not.
   const PROTECTED_TABLES = [
     "topic_register_vocabulary",
     "digital_content_master",
@@ -234,29 +211,24 @@ async function main(): Promise<void> {
     "topic_master",
     "cultural_knowledge_node",
     "researcher_master",
-    "ingestion_queue",
     "digital_ethnography_analytics",
+    "convergence_study_word",
   ];
 
+  const stranger = asAccount(randomUUID());
   for (const table of PROTECTED_TABLES) {
-    const response = await fetch(
-      `${url}/rest/v1/${table}?select=*&limit=1`,
-      { headers: { apikey: anonKey } },
-    );
-
-    // A 401/403 is fine; so is 200 with an empty array, which is what RLS
-    // produces for a role no policy admits.
     let leaked = false;
-    if (response.ok) {
-      const body = await response.json().catch(() => []);
-      leaked = Array.isArray(body) && body.length > 0;
+    try {
+      leaked = (await stranger.query(`select 1 from public.${table} limit 1`)).length > 0;
+    } catch {
+      // Permission denied is also a refusal.
     }
 
     if (leaked) {
-      console.log(`  FAIL  ${`anon read ${table}`.padEnd(24)} returned rows without a session`);
+      console.log(`  FAIL  ${`stranger read ${table}`.padEnd(28)} returned rows to a non-researcher`);
       failures++;
     } else {
-      console.log(`  ok    ${`anon read ${table}`.padEnd(24)} refused`);
+      console.log(`  ok    ${`stranger read ${table}`.padEnd(28)} refused`);
     }
   }
 
@@ -339,6 +311,12 @@ async function main(): Promise<void> {
     }
     failures += paletteFailures.length;
   }
+
+  // The session this run minted is not left behind.
+  await db().query("delete from auth.sessions where token_hash = $1", [
+    createHash("sha256").update(token).digest("hex"),
+  ]);
+  await pool().end();
 
   console.log(
     `\n${failures === 0 ? "All checks passed." : `${failures} check(s) failed.`}`,

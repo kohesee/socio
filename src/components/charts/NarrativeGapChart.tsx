@@ -16,7 +16,7 @@
  * axis every point but the top handful collapses into the corner.
  */
 
-import type { NarrativeGapRow } from "@/lib/supabase/types";
+import type { NarrativeGapRow } from "@/lib/db/types";
 import { ChartFrame, DEFAULT_MARGIN, linearScale } from "./primitives";
 
 export function NarrativeGapChart({

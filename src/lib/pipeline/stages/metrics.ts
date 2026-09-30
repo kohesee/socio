@@ -11,13 +11,14 @@
  * dashboard says which is which rather than plotting them identically.
  */
 
-import { ANALYSIS_LANGUAGE } from "@/lib/collectors/text";
 import { jensenShannonDivergence } from "@/lib/nlp/metrics";
 import { lexicalDiversity, tokenStrings } from "@/lib/nlp/tokenize";
 import { aggregateSentiment } from "@/lib/nlp/sentiment";
 import { stopwordsFor } from "@/lib/nlp/stopwords";
-import type { AuthorType } from "@/lib/supabase/types";
+import type { AuthorType } from "@/lib/db/types";
 import { type PipelineContext, type StageResult, runStage, toDateString } from "../context";
+import { insertRows } from "@/lib/db";
+import { loadWindow } from "../windows";
 
 /** Metric names, referenced by the hypothesis engine and the charts. */
 export const METRICS = {
@@ -46,7 +47,6 @@ async function loadDay(context: PipelineContext, day: Date): Promise<DayCorpus> 
   const end = new Date(start.getTime() + 86_400_000);
 
   const stopwords = stopwordsFor("register-comparison");
-  const pageSize = 1000;
 
   const corpus: DayCorpus = {
     stateTerms: new Map(),
@@ -58,62 +58,43 @@ async function loadDay(context: PipelineContext, day: Date): Promise<DayCorpus> 
     documentCount: 0,
   };
 
-  for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await context.db
-      .from("digital_content_master")
-      .select("content_text, author_type, nlp_processing_result(sentiment_score)")
-      .gte("publish_date", start.toISOString())
-      .lt("publish_date", end.toISOString())
-      // English only: see ANALYSIS_LANGUAGE.
-      .eq("language", ANALYSIS_LANGUAGE)
-      .not("processed_at", "is", null)
-      // A total order, or OFFSET paging can skip and repeat rows.
-      .order("content_id", { ascending: true })
-      .range(offset, offset + pageSize - 1);
+  const documents = await loadWindow(context.db, start, end);
 
-    if (error) throw new Error(`could not load day ${toDateString(day)}: ${error.message}`);
-    if (!data || data.length === 0) break;
+  for (const row of documents) {
+    corpus.documentCount++;
 
-    for (const row of data) {
-      corpus.documentCount++;
+    const register = row.author_type as AuthorType;
+    if (register !== "state" && register !== "grassroots") continue;
 
-      const register = row.author_type as AuthorType;
-      if (register !== "state" && register !== "grassroots") continue;
+    const unigrams = tokenStrings(row.content_text, { extraStopwords: stopwords });
 
-      const unigrams = tokenStrings(row.content_text, { extraStopwords: stopwords });
+    /*
+     * Unigrams only for the divergence measure.
+     *
+     * The lexicon stage indexes bigrams as well, and should — a great many
+     * grassroots coinages are two words. But bigrams are catastrophic for a
+     * distributional divergence: the bigram vocabulary is enormous, almost
+     * every bigram occurs once, and essentially none is shared between two
+     * registers that phrase things differently. Including them pins
+     * Jensen-Shannon divergence near its ceiling regardless of how much
+     * vocabulary the registers genuinely share, which makes the headline
+     * metric constant and therefore useless.
+     *
+     * Measuring over unigrams asks the question the metric is meant to ask:
+     * do these two registers reach for the same *words*.
+     */
+    const terms = register === "state" ? corpus.stateTerms : corpus.grassrootsTerms;
+    for (const term of unigrams) terms.set(term, (terms.get(term) ?? 0) + 1);
 
-      /*
-       * Unigrams only for the divergence measure.
-       *
-       * The lexicon stage indexes bigrams as well, and should — a great many
-       * grassroots coinages are two words. But bigrams are catastrophic for a
-       * distributional divergence: the bigram vocabulary is enormous, almost
-       * every bigram occurs once, and essentially none is shared between two
-       * registers that phrase things differently. Including them pins
-       * Jensen-Shannon divergence near its ceiling regardless of how much
-       * vocabulary the registers genuinely share, which makes the headline
-       * metric constant and therefore useless.
-       *
-       * Measuring over unigrams asks the question the metric is meant to ask:
-       * do these two registers reach for the same *words*.
-       */
-      const terms = register === "state" ? corpus.stateTerms : corpus.grassrootsTerms;
-      for (const term of unigrams) terms.set(term, (terms.get(term) ?? 0) + 1);
+    if (register === "state") corpus.stateTokens.push(...unigrams);
+    else corpus.grassrootsTokens.push(...unigrams);
 
-      if (register === "state") corpus.stateTokens.push(...unigrams);
-      else corpus.grassrootsTokens.push(...unigrams);
+    const sentiment = row.sentiment_score;
 
-      const sentiment = (row as unknown as {
-        nlp_processing_result: Array<{ sentiment_score: number | null }>;
-      }).nlp_processing_result?.[0]?.sentiment_score;
-
-      if (typeof sentiment === "number") {
-        if (register === "state") corpus.stateSentiments.push(sentiment);
-        else corpus.grassrootsSentiments.push(sentiment);
-      }
+    if (typeof sentiment === "number") {
+      if (register === "state") corpus.stateSentiments.push(sentiment);
+      else corpus.grassrootsSentiments.push(sentiment);
     }
-
-    if (data.length < pageSize) break;
   }
 
   return corpus;
@@ -151,38 +132,25 @@ const TRAILING_RECOMPUTE = 7;
  * relative to the corpus's own latest day.
  */
 async function selectDays(context: PipelineContext): Promise<Date[]> {
-  const [{ data: earliest }, { data: latest }] = await Promise.all([
-    context.db
-      .from("digital_content_master")
-      .select("publish_date")
-      .not("processed_at", "is", null)
-      .order("publish_date", { ascending: true })
-      .limit(1)
-      .maybeSingle(),
-    context.db
-      .from("digital_content_master")
-      .select("publish_date")
-      .not("processed_at", "is", null)
-      .order("publish_date", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-  ]);
+  const span = await context.db.one<{ earliest: string | null; latest: string | null }>(
+    `select min(publish_date) as earliest, max(publish_date) as latest
+     from digital_content_master where processed_at is not null`,
+  );
+  if (!span?.earliest || !span.latest) return [];
 
-  if (!earliest?.publish_date || !latest?.publish_date) return [];
-
-  const first = new Date(`${String(earliest.publish_date).slice(0, 10)}T00:00:00Z`);
-  const last = new Date(`${String(latest.publish_date).slice(0, 10)}T00:00:00Z`);
+  const first = new Date(`${span.earliest.slice(0, 10)}T00:00:00Z`);
+  const last = new Date(`${span.latest.slice(0, 10)}T00:00:00Z`);
 
   // Days already carrying metrics. CORPUS_VOLUME is the probe because it is
   // written for every day that had any documents at all, so its presence means
   // the day was processed rather than merely empty.
-  const { data: existing } = await context.db
-    .from("digital_ethnography_analytics")
-    .select("analysis_date")
-    .eq("metric_name", METRICS.CORPUS_VOLUME)
-    .is("dimension", null);
+  const existing = await context.db.query<{ analysis_date: string }>(
+    `select analysis_date from digital_ethnography_analytics
+     where metric_name = $1 and dimension is null`,
+    [METRICS.CORPUS_VOLUME],
+  );
 
-  const done = new Set((existing ?? []).map((r) => String(r.analysis_date).slice(0, 10)));
+  const done = new Set(existing.map((r) => r.analysis_date.slice(0, 10)));
 
   // The trailing days are recomputed even when already present.
   const forced = new Set<string>();
@@ -296,10 +264,9 @@ export async function metricsStage(context: PipelineContext): Promise<StageResul
     await appendCountMetrics(context, rows);
 
     if (rows.length > 0) {
-      const { error } = await context.db
-        .from("digital_ethnography_analytics")
-        .upsert(rows, { onConflict: "metric_name,analysis_date,dimension,dimension_value" });
-      if (error) throw new Error(`analytics write failed: ${error.message}`);
+      await insertRows(context.db, "digital_ethnography_analytics", rows, {
+        conflict: ["metric_name", "analysis_date", "dimension", "dimension_value"],
+      });
     }
 
     const centralityUpdates = await recomputeCentrality(context);
@@ -340,17 +307,17 @@ async function appendCountMetrics(
    * than queried per window, because the number of windows grows without bound
    * and a query each would not.
    */
-  const [{ data: topics }, { data: terms }, { data: windows }] = await Promise.all([
-    context.db.from("topic_master").select("created_date"),
-    context.db.from("grassroot_lexicon_master").select("first_detected_date"),
-    context.db.from("topic_evolution_timeline").select("time_period"),
+  const [topics, terms, windows] = await Promise.all([
+    context.db.query("select created_date from topic_master"),
+    context.db.query("select first_detected_date from grassroot_lexicon_master"),
+    context.db.query<{ time_period: string }>("select distinct time_period from topic_evolution_timeline"),
   ]);
 
   // Only windows the topic stage actually analysed get a row. A window with no
   // timeline entry was never processed, and writing a zero for it would assert
   // that nothing emerged when the truth is that nobody looked.
   const analysed = new Set(
-    (windows ?? []).map((w) => String(w.time_period).slice(0, 10)),
+    windows.map((w) => w.time_period.slice(0, 10)),
   );
   if (analysed.size === 0) return;
 
@@ -403,12 +370,11 @@ async function appendCountMetrics(
  * why degree centrality is the right measure here and why it runs in SQL.
  */
 async function recomputeCentrality(context: PipelineContext): Promise<number> {
-  const { data, error } = await context.db.rpc("recompute_node_centrality");
-
-  if (error) {
-    context.log(`[metrics] centrality recomputation failed: ${error.message}`);
+  try {
+    const row = await context.db.one<{ changed: number }>("select recompute_node_centrality() as changed");
+    return row?.changed ?? 0;
+  } catch (error) {
+    context.log(`[metrics] centrality recomputation failed: ${error instanceof Error ? error.message : error}`);
     return 0;
   }
-
-  return typeof data === "number" ? data : 0;
 }

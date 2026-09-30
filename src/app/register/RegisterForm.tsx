@@ -5,28 +5,19 @@
  *
  * The account and its researcher_master row are created together by a trigger
  * on auth.users — see 20260920001400_self_registration.sql. This form therefore
- * makes exactly one call, and there is no window in which an auth user exists
- * without a profile.
+ * makes exactly one call (the signUp server action), and there is no window in
+ * which an account exists without a profile.
  *
- * Name, institution and research area travel in `options.data`. That payload is
- * client-supplied and the trigger treats it as such: it reads only those three
- * descriptive fields and sets role and active status as literals, so nothing
- * typed here can grant privilege.
- *
- * Two outcomes need distinguishing after a successful call. When email
- * confirmation is off (the local stack's default) a session comes back and the
- * console is one redirect away. When it is on, there is no session and the user
- * has to go to their inbox — saying "check your email" in the first case, or
- * silently failing to redirect in the second, are both bad, so the response is
- * inspected rather than assumed.
+ * Name, institution and research area are client-supplied and the trigger
+ * treats them as such: it reads only those three descriptive fields and sets
+ * role and active status itself, so nothing typed here can grant privilege.
  */
 
 import { useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
-import Link from "next/link";
-import { createClient } from "@/lib/supabase/client";
+import { signUp } from "@/app/auth-actions";
 
-/** Supabase's own floor. Stated up front rather than discovered on submit. */
+/** The server enforces the same floor; stated up front rather than discovered on submit. */
 const MIN_PASSWORD_LENGTH = 8;
 
 export function RegisterForm() {
@@ -40,7 +31,6 @@ export function RegisterForm() {
   const [confirm, setConfirm] = useState("");
 
   const [error, setError] = useState<string | null>(null);
-  const [awaitingConfirmation, setAwaitingConfirmation] = useState(false);
   const [pending, setPending] = useState(false);
 
   // Checked during render so the mismatch shows as the user types the second
@@ -64,64 +54,26 @@ export function RegisterForm() {
     setError(null);
 
     try {
-      const supabase = createClient();
-      const { data, error: signUpError } = await supabase.auth.signUp({
-        email: email.trim(),
+      const result = await signUp({
+        email,
         password,
-        options: {
-          data: {
-            name: name.trim(),
-            institution: institution.trim(),
-            research_area: researchArea.trim(),
-          },
-        },
+        name,
+        institution,
+        researchArea,
       });
 
-      if (signUpError) {
-        // Supabase returns a usable message here (weak password, invalid
-        // address, rate limit). Unlike sign-in there is no enumeration concern
-        // worth suppressing it for: the address is one the visitor just typed
-        // as their own, and hiding "already registered" would leave them stuck.
-        setError(signUpError.message);
+      if (!result.ok) {
+        setError(result.message);
         return;
       }
 
-      if (data.session) {
-        // Full reload rather than a client transition, so the proxy sees the new
-        // session cookie and the server components render with it.
-        router.push("/");
-        router.refresh();
-        return;
-      }
-
-      setAwaitingConfirmation(true);
-    } catch (caught) {
-      setError(
-        caught instanceof Error && caught.message.includes("configuration")
-          ? "Supabase is not configured. See .env.example."
-          : "Could not reach the authentication service.",
-      );
+      router.push(result.redirectTo ?? "/");
+      router.refresh();
+    } catch {
+      setError("Could not reach the server. Is the database running?");
     } finally {
       setPending(false);
     }
-  }
-
-  if (awaitingConfirmation) {
-    return (
-      <div className="flex flex-col gap-4">
-        <p className="notice notice-success" role="status">
-          Account created. Confirm the address at <strong>{email.trim()}</strong> to
-          finish signing in.
-        </p>
-        <p className="text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-          Your researcher profile already exists and is linked to this address.
-          Nothing further is needed here.
-        </p>
-        <Link href="/login" className="btn btn-secondary">
-          Back to sign in
-        </Link>
-      </div>
-    );
   }
 
   return (

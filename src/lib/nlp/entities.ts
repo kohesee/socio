@@ -15,7 +15,7 @@
  * extracted; the humans occupying them are not.
  */
 
-import type { EntityType } from "@/lib/supabase/types";
+import type { EntityType } from "@/lib/db/types";
 import { isAdmissiblePhrase, isGenericEntityName, normalizeEntityName } from "./phrases";
 import { STOPWORDS } from "./stopwords";
 

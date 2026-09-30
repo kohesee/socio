@@ -13,7 +13,7 @@ import { useState, useTransition } from "react";
 import { acknowledgeAlert } from "@/app/actions";
 import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
-import type { AlertSeverity, AlertTrigger, RealTimeAlert } from "@/lib/supabase/types";
+import type { AlertSeverity, AlertTrigger, RealTimeAlert } from "@/lib/db/types";
 
 const TRIGGER_LABEL: Record<AlertTrigger, string> = {
   sentiment_swing: "Sentiment swing",

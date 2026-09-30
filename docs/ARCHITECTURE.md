@@ -7,42 +7,37 @@ deliberately diverges.
 
 ## 1 · Specification layers → implementation
 
-The specification names nine layers. Six are implemented as named. Three are
-implemented differently, and those are the substantive decisions in this project.
+The specification names nine layers. Most are implemented as named; the ones
+implemented differently are the substantive decisions in this project.
 
 | Spec layer | Spec technology | Implemented as | Same? |
 | --- | --- | --- | --- |
-| Data Collection | APIs, Kafka | Bright Data Scraper API + Web Unlocker | yes |
-| Streaming | Apache Kafka | Kafka **and** a Postgres queue, behind one `StreamBus` interface | yes |
-| NLP Processing | Transformers | Rule-based lexicon + statistical methods | **differs** |
-| Topic Intelligence | Dynamic Topic Modelling | **Python** — scikit-learn NMF with a NumPy temporal prior, over sliding windows on shared vocabulary | yes |
+| Data Collection | APIs, Kafka | PIB, Reddit (Arctic Shift) and RSS, keyless; Bright Data optional | yes |
+| Streaming | Apache Kafka | Apache Kafka (KRaft), with retry and dead-letter topics | yes |
+| NLP Processing | Transformers | multilingual-e5-large document embeddings and a BERT POS tagger; rule-based sentiment and entities | partly |
+| Topic Intelligence | Dynamic Topic Modelling | **Python** — k-means on multilingual-e5-large document embeddings with LEACE register erasure and a temporal centroid prior, over sliding windows | yes |
 | Sentiment | NLP models | VADER-style rule scorer | **differs** |
 | Semantic | Embeddings | PPMI–SVD with Procrustes alignment | yes |
 | Knowledge Graph | Neo4j | Postgres + recursive CTE | **differs** |
 | Visualization | D3.js | `d3-force` + hand-authored inline SVG | mostly |
-| Analytics | Python analytics | TypeScript | **differs** |
+| Analytics | Python analytics | Python for modelling and the research study; TypeScript for orchestration and the dashboard | mostly |
 
 Each divergence is argued below. None was made to save effort; in two cases the
 implemented approach was more work than the named one would have been.
 
 ---
 
-## 2 · Kafka, and a Postgres alternative
+## 2 · Kafka
 
 **What the spec asks for.** Apache Kafka as the streaming substrate between
 collection and analysis.
 
-**What is implemented.** Both, behind one interface. `src/lib/pipeline/bus.ts`
-defines `StreamBus`: publish, consume-with-exclusive-claim, ack, nack, depth.
-
-- `KafkaStreamBus` (`kafka-bus.ts`) runs against a real broker via kafkajs.
-- `PostgresStreamBus` implements the same contract against the
-  `ingestion_queue` table using `FOR UPDATE SKIP LOCKED`, a visibility lease,
-  exponential-backoff retry and a dead-letter state.
-- `InMemoryStreamBus` implements it again for tests.
-
-Selection is the `KAFKA_BROKERS` environment variable. No pipeline stage knows
-which driver it has.
+**What is implemented.** Kafka, and only Kafka. `src/lib/pipeline/bus.ts`
+defines `StreamBus` — publish, consume-with-exclusive-claim, ack, nack, depth —
+and `KafkaStreamBus` (`kafka-bus.ts`) implements it against a real broker via
+kafkajs. `InMemoryStreamBus` implements it again for tests. An earlier version
+also had a Postgres queue behind the same interface; it was removed when Kafka
+became mandatory, and its table dropped.
 
 ### Mapping a queue contract onto a log
 
@@ -66,71 +61,68 @@ difference below follows from that:
 `npm run test:kafka` exercises all of this against a live broker, including the
 dead-letter path.
 
-### Which driver to use
+### Two systems, and what that costs
 
-Postgres lets a document be written to the corpus and enqueued for analysis in
-**one transaction**, which no external broker can offer. With Kafka those are
-two systems and two failure modes: a document written but never enqueued
-disappears from the analysis silently. That is why the Postgres driver exists
-and remains the default for single-worker deployments.
+A document is written to Postgres and then published to Kafka. Those are two
+systems, and a crash between the two writes would leave a document stored and
+never analysed. The NLP stage closes that gap: whenever the topic is empty it
+sweeps for documents with no `processed_at` collected more than ten minutes ago
+and analyses them, so a lost publish costs latency rather than data.
+`npm run db:reset` deletes the pipeline's topics along with the schema;
+otherwise a fresh database is handed the previous corpus's messages.
 
-Kafka buys what a database queue cannot: independent consumer groups, replay
-from an arbitrary offset, retention decoupled from processing, and horizontal
-scale across partitions. Necessary as soon as more than one system needs to read
-the same stream.
-
-One caveat worth keeping in view: Kafka's design centre is millions of events per
-second, and this platform ingests thousands of documents a day. Running a broker
-here is a deliberate choice to match the specification and to keep the scaling
-path open, not a throughput necessity — which is precisely why the Postgres
-driver was kept rather than deleted.
+Kafka's design centre is millions of events per second, and this platform
+ingests thousands of documents a day. Running a broker here matches the
+specification and keeps the scaling path open — independent consumer groups,
+replay from an offset, horizontal scale across partitions — rather than being a
+throughput necessity.
 
 ---
 
-## 3 · Transformers → statistical methods
+## 3 · Transformers, where they earn their place
 
 **What the spec asks for.** Transformer models for language understanding and
 sentiment.
 
-**What is implemented.** A VADER-style rule scorer for sentiment
-(`nlp/sentiment.ts`); PPMI–SVD embeddings for semantic similarity
-(`nlp/embeddings.ts`); TF-IDF and NMF for topics; gazetteer-and-pattern entity
-extraction (`nlp/entities.ts`).
+**What is implemented.** Transformers where a statistical method was measurably
+failing, and statistical methods where they are the better instrument.
 
-**Why.**
+- **Topics** run on `intfloat/multilingual-e5-large` document embeddings
+  (`pipeline/encoder.py`, `pipeline/topics.py`). The TF-IDF + NMF model they
+  replaced found word co-occurrence, not subjects: it split one subject across
+  its different wordings, found the register split before any subject, and on
+  real Reddit-scale weeks was dominated by whatever the public repeated most.
+  See [METHODS.md](METHODS.md) §4.
+- **Concept extraction** tags parts of speech with a BERT tagger
+  (`vblagoje/bert-english-uncased-finetuned-pos`).
+- **The research study** ([RESEARCH.md](RESEARCH.md)) encodes every occurrence
+  of a word in context with the same encoder, which is what makes it possible
+  to ask whether two registers use a word the same way.
+- **Sentiment** stays a VADER-style rule scorer (`nlp/sentiment.ts`), **drift**
+  stays PPMI–SVD with Procrustes alignment, and **entities** stay
+  gazetteer-and-pattern (`nlp/entities.ts`).
+- **An LLM (Gemma 4 31B)** names usage types in the research study whose
+  keywords are ambiguous, and nothing else. Calls are capped and cached, and an
+  LLM label is stored with its source; no measurement depends on one.
 
-*Explainability is a requirement here, not a preference.* The specification's
-ethical controls demand context preservation and human validation. A researcher
-has to be able to contest a number by pointing at what produced it. Every
-sentiment score here decomposes into the words that produced it. Every drift
-score decomposes into two lists of collocates. A fine-tuned transformer gives a
-number and an attention map, and a viva panel cannot interrogate an attention map.
+**Why sentiment stays a lexicon.**
+
+*Explainability.* The specification's ethical controls demand context
+preservation and human validation. A researcher has to be able to contest a
+number by pointing at what produced it. Every sentiment score here decomposes
+into the words that produced it; a fine-tuned classifier gives a number and an
+attention map.
 
 *Out-of-distribution risk.* A sentiment classifier trained on product reviews
-reads political speech badly, and reads it badly in a direction nobody can
-characterise. The failure is invisible: it returns confident scores that are
-systematically wrong in an unknown way. A lexicon scorer has obvious, bounded,
-documented failure modes — it cannot detect sarcasm, and it scores the affective
-colouring of the wording rather than the speaker's stance.
+reads political speech badly, in a direction nobody can characterise. A lexicon
+scorer has obvious, bounded, documented failure modes — it cannot detect
+sarcasm, and it scores the affective colouring of the wording rather than the
+speaker's stance.
 
-*Determinism.* Given a seed, this pipeline produces byte-identical output on the
-same corpus. A drift score that changes between runs would be indistinguishable
-from a drift score that changed because the language did.
-
-*Reproducibility.* No model downloads, no GPU, no version drift in a hosted
-inference API. A marker can clone the repository in three years and get the same
-numbers.
-
-**What is given up.** Contextual disambiguation — these methods cannot tell the
-two senses of "bank" apart within a single window. Nuance in sentiment. Recall on
-entity extraction. Multilingual coverage beyond what the tokeniser handles.
-
-**Where a transformer would genuinely help.** Sentence-level embeddings would
-improve topic coherence on very short documents, and a fine-tuned NER model would
-raise entity recall substantially. `nlp/embeddings.ts` is written against an
-interface that a sentence-transformer backend could satisfy;
-`embedding_store.vector_data` is a pgvector column and `model_name` is stored
-per vector precisely so two embedding models can coexist during a migration.
+**What using an encoder costs.** A 2.2GB model, a GPU for comfortable speed
+(about three times slower on CPU), and determinism only given the same model
+revision. The encoder is loaded from safetensors, which cannot execute code on
+load; each document is embedded once and stored, so a replay does not re-encode.
 
 ---
 
@@ -153,29 +145,27 @@ better language for expressing path queries than a recursive CTE.
 
 ---
 
-## 5 · Python → TypeScript
+## 5 · Python and TypeScript
 
-The specification names Python, Pandas and PyTorch. This is TypeScript end to
-end.
+The specification names Python, Pandas and PyTorch for the analytical layer.
+The modelling is Python — the encoder, the topic model, semantic drift, phrase
+extraction and the research study — served by a FastAPI process
+(`pipeline/service.py`) that loads its models once rather than per window.
 
-**Why.** A single language across the collector, the pipeline, the API and the
-dashboard means one dependency tree, one type system spanning the database schema
-and the React props, and one build. A Python worker plus a TypeScript dashboard
-would need a serialisation boundary and a second deployment target for a project
-whose analytical hot path is a few hundred lines of matrix arithmetic.
-
-The linear algebra that would have come from NumPy is in `nlp/linalg.ts`:
-randomised truncated SVD, Jacobi symmetric eigendecomposition, modified
-Gram-Schmidt, orthogonal Procrustes. About 300 lines, and readable — which for a
-project whose examiners will ask *how* semantic drift is computed is worth more
-than importing it.
+The collector, the pipeline orchestration, the database access and the
+dashboard are TypeScript: one type system from the database rows to the React
+props, and one process that owns every write to the corpus. The worker calls
+the Python service over HTTP; the service reads and writes only the embedding
+columns itself, so tens of megabytes of vectors per window never cross the
+process boundary.
 
 ---
 
 ## 6 · Database
 
 All 20 specification tables exist under their specified names, with the
-specified fields. Thirteen migrations, one per module group.
+specified fields, in plain PostgreSQL 17 with pgvector. Migrations are applied
+by `scripts/db.ts` in filename order, one transaction each.
 
 | Spec module | Tables | Migration |
 | --- | --- | --- |
@@ -196,7 +186,9 @@ Each of these exists because the spec's own requirements cannot be met without i
 
 | Addition | Why |
 | --- | --- |
-| `ingestion_queue` | The Kafka substitute |
+| `auth.users`, `auth.sessions` | Accounts and sessions live in the database; the row-level security policies read `auth.uid()` |
+| `digital_content_master.embedding`, `topic_master.centroid` | The topic model's document vectors, embedded once, and each topic's centroid carried to the next window |
+| `llm_judgement` | Cached LLM labels, so a rerun makes no calls |
 | `research_hypothesis`, `hypothesis_run` | Feature F08 needs somewhere to record what was tested and what came back |
 | `research_audit_log` | "Provenance tracking" is not achievable without a trail |
 | Enums replacing `VARCHAR` | The spec's `Source_Type: VARCHAR` would let `Government`, `government` and `Govt` coexist and fracture every aggregate |
@@ -208,8 +200,8 @@ Each of these exists because the spec's own requirements cannot be met without i
 
 ### Deliberate design decisions
 
-**`topic_name` is not unique.** Topic identity is carried by matching topic-term
-distributions across windows, not by the label. The label moves as the topic
+**`topic_name` is not unique.** Topic identity is carried by the model row a
+topic owns across windows (`topic_master.model_row`), not by the label. The label moves as the topic
 moves; two distinct topics can share one. A unique constraint would conflate the
 first case and reject the second.
 
@@ -259,7 +251,7 @@ Server Components by default, with four client components:
 
 | Component | Why it is a client component |
 | --- | --- |
-| `LiveConsole` | Supabase Realtime subscription |
+| `LiveConsole` | Server-sent events from `/api/live`, fed by Postgres `LISTEN/NOTIFY` |
 | `KnowledgeGraph` | `d3-force` simulation |
 | `DriftTable` | Validation actions with optimistic state |
 | `AlertList`, `HypothesisPanel` | Action buttons with pending state |
@@ -308,23 +300,25 @@ strongly autocorrelated. A smooth trend in a sliding series is partly the
 overlap talking, and the hypothesis engine's p-values are correspondingly
 optimistic. This is stated in the UI wherever those numbers appear.
 
-### Topics fitted on shared vocabulary
+### Topics fitted on register-erased embeddings
 
-The topic model is fitted only on terms appearing in at least three documents
-from **each** register.
+Embeddings encode style as well as subject, and a press release differs in
+style from a Reddit post whatever it is about. Clustered as they are, documents
+split by who wrote them before what they are about: every topic a register,
+`register_balance` ±1 by construction, and the whole state-versus-grassroots
+comparison with nothing to compare. The TF-IDF model had the same failure —
+unrestricted, its topics came out as "sanctioned outlay · utilised" holding 134
+official documents and zero public ones.
 
-Without that restriction NMF finds the register split before it finds any
-subject. Official and public writing differ in nearly every word that is not a
-subject noun, and those phrasings are the highest-weight features in the matrix.
-Measured on this corpus, unrestricted topics came out as "sanctioned outlay ·
-utilised" holding 134 official documents and zero public ones. Every topic was a
-register, `register_balance` was ±1 by construction, and the whole
-state-versus-grassroots comparison had nothing to compare.
+So register is erased from each window's embeddings with LEACE before topics
+are fitted, and each register carries equal weight in the fit. The TF-IDF model
+could only get the same effect by fitting on words both registers use, which
+threw most of the vocabulary away; erasure removes the register direction and
+keeps everything else. `pipeline/tests/test_topics.py` shows the same data
+clustered without erasure putting the state in topics of its own.
 
-Restricting the vocabulary removes the register signal from the factorisation
-and leaves the subject signal. The excluded vocabulary is not discarded — it is
-exactly what the align stage reports, per topic, as each register's
-characteristic way of describing that subject.
+The words each register uses for a subject are not lost: they are what the
+align stage reports per topic.
 
 **Topics are found on what the two sides share; the comparison is made on what
 they do not.**

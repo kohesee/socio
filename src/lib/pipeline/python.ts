@@ -21,35 +21,38 @@
 /** Where the service lives. Compose sets this; the default suits a local run. */
 const BASE_URL = process.env.AI_SERVICE_URL ?? "http://localhost:8000";
 
-/** A window is a few hundred short documents; well past any reasonable fit. */
-const REQUEST_TIMEOUT_MS = 180_000;
+/**
+ * A fit is seconds. The first window after an upgrade may also have to embed
+ * every document in it — thousands, about a minute on a laptop GPU and several
+ * on a CPU — so the bound is generous.
+ */
+const REQUEST_TIMEOUT_MS = 600_000;
 
 /**
  * How long to wait for the service at startup.
  *
- * Generous because the first start in a fresh container downloads the POS model
- * (~450MB). Subsequent starts hit the cache and are a few seconds.
+ * Generous because the first start outside the image downloads the POS model
+ * (~450MB) and the document encoder (~2.2GB). Subsequent starts hit the cache
+ * and take seconds.
  */
 const READY_TIMEOUT_MS = 300_000;
 const READY_POLL_MS = 2_000;
 
 export interface PythonTopicRequest {
+  /** Documents are identified so the service can read their stored embeddings. */
+  contentIds: string[];
   documents: string[];
   registers: string[];
   /**
-   * The project's stopword list, sent rather than replicated in Python.
-   *
-   * Fitting without it produced topics named "Is the" and "Was are": the model
-   * finds the closed class when nothing removes it, because it is the strongest
-   * signal both registers share. A second copy in Python would drift from this
-   * one, so there is only this one.
+   * The project's stopword list, sent rather than replicated in Python. Topics
+   * are found on embeddings; the stopwords only keep function words out of the
+   * labels.
    */
   stopWords: string[];
   nTopics: number;
-  previousH?: number[][] | null;
-  previousTerms?: string[] | null;
+  /** Previous centroids by model row (raw embedding space); null for a free row. */
+  prior?: Array<number[] | null> | null;
   evolutionRate?: number;
-  freeRows?: boolean[] | null;
   randomState?: number;
 }
 
@@ -62,15 +65,17 @@ export interface PythonTopicResponse {
     continued: boolean;
   }>;
   assignments: Array<{ topicIndex: number; confidence: number }>;
-  h: number[][];
-  terms: string[];
+  /** One centroid per model row, to store as the next window's prior. */
+  centroids: number[][];
   continued: boolean[];
-  error: number;
-  objective: number;
+  inertia: number;
   iterations: number;
-  sharedVocabulary: number;
-  registerRestricted: boolean;
+  /** Terms considered for labels. */
+  vocabulary: number;
+  /** Documents embedded by this call because they had no stored embedding. */
+  embedded: number;
   documents: number;
+  embedSeconds: number;
   elapsedSeconds: number;
 }
 
@@ -160,7 +165,7 @@ export async function waitForAiService(log: (message: string) => void): Promise<
     if (Date.now() > deadline) {
       throw new AiServiceUnavailableError(
         `the AI service at ${BASE_URL} did not become ready within ` +
-          `${READY_TIMEOUT_MS / 1000}s. On a first run it downloads the POS model, ` +
+          `${READY_TIMEOUT_MS / 1000}s. On a first run it downloads its models, ` +
           `which needs network access; check \`docker compose logs ai\`.`,
       );
     }
@@ -171,6 +176,19 @@ export async function waitForAiService(log: (message: string) => void): Promise<
     }
     await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
   }
+}
+
+/**
+ * Embed documents that have no stored embedding, and store them.
+ *
+ * Called by the NLP stage so later windows find their vectors ready; the topic
+ * stage embeds anything still missing, so a failure here costs time, not data.
+ */
+export async function embedDocuments(
+  contentIds: string[],
+  documents: string[],
+): Promise<{ computed: number; elapsedSeconds: number }> {
+  return post<{ ok: true; computed: number; elapsedSeconds: number }>("/embed", { contentIds, documents });
 }
 
 /** Fit one window's topics. */

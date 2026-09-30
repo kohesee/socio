@@ -2,8 +2,8 @@
 
 # ── AI pipeline service ───────────────────────────────────────────────────────
 #
-# scikit-learn for TF-IDF and NMF, PyTorch for part-of-speech tagging, served by
-# FastAPI.
+# PyTorch for the document encoder (topics) and part-of-speech tagging,
+# scikit-learn for the rest, served by FastAPI.
 #
 # CUDA, not CPU. The first version of this file installed the CPU wheels and
 # justified it as easing deployment — a 200MB install against 2.5GB, and no
@@ -48,9 +48,9 @@ RUN pip install --no-cache-dir -r pipeline/requirements.txt \
 
 COPY pipeline/ ./pipeline/
 
-# Bake the POS model into the image.
+# Bake the models into the image.
 #
-# Otherwise the first request after a fresh start downloads 450MB, which turns a
+# Otherwise the first start downloads 2.7GB, which turns a
 # cold start into a several-minute wait and makes the service unusable anywhere
 # without network access — including, predictably, a demonstration.
 RUN python -c "\
@@ -59,6 +59,14 @@ m='vblagoje/bert-english-uncased-finetuned-pos'; \
 AutoTokenizer.from_pretrained(m); \
 AutoModelForTokenClassification.from_pretrained(m); \
 print('POS model cached')"
+
+# And the document encoder the topic model runs on (~2.2GB, safetensors).
+RUN python -c "\
+from transformers import AutoModel, AutoTokenizer; \
+m='intfloat/multilingual-e5-large'; \
+AutoTokenizer.from_pretrained(m); \
+AutoModel.from_pretrained(m, use_safetensors=True); \
+print('encoder cached')"
 
 EXPOSE 8000
 

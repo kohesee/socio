@@ -1,12 +1,10 @@
 """AI pipeline for Live Digital Ethnography.
 
-The modelling layer the specification asks for in Python: TF-IDF and dynamic
-topic modelling over sliding windows, built on scikit-learn and NumPy.
-
-The web application and the pipeline orchestration remain TypeScript. This
-package is called per window by the worker and speaks JSON over stdin/stdout,
-so there is no service to deploy, no port to open, and nothing extra to start
-before a demonstration.
+The modelling layer in Python: the contextual encoder, the dynamic topic model
+on document embeddings, semantic drift, phrase extraction, and the research
+study (usage types, calibrated convergence, direction). The web application
+and the pipeline orchestration are TypeScript; the worker calls this package
+through the HTTP service in service.py.
 """
 
-__all__ = ["dtm", "vectorise"]
+__all__ = ["encoder", "topics", "drift", "senses", "convergence"]

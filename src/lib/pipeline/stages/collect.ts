@@ -37,8 +37,8 @@ import {
 } from "@/lib/collectors/pib";
 import { collectReddit } from "@/lib/collectors/reddit";
 import { isRemovedOrBot, nearDuplicateKey } from "@/lib/collectors/text";
-import type { Json } from "@/lib/supabase/database.types";
-import type { DataSource, SourceConfiguration } from "@/lib/supabase/types";
+import type { DataSource, SourceConfiguration } from "@/lib/db/types";
+import { raiseAlerts } from "../alerts";
 import { TOPICS } from "../bus";
 import { type PipelineContext, type StageResult, runStage } from "../context";
 
@@ -51,17 +51,15 @@ async function dueSources(
   context: PipelineContext,
   limit: number,
 ): Promise<DueSource[]> {
-  const { data, error } = await context.db
-    .from("source_configuration")
-    .select("*, source:data_source_master!inner(*)")
-    .eq("is_enabled", true)
-    .eq("source.status", "active")
-    .lte("next_due_at", new Date().toISOString())
-    .order("next_due_at", { ascending: true })
-    .limit(limit);
-
-  if (error) throw new Error(`could not read due sources: ${error.message}`);
-  return (data ?? []) as DueSource[];
+  return context.db.query<DueSource>(
+    `select c.*, to_jsonb(s) as source
+     from source_configuration c
+     join data_source_master s on s.source_id = c.source_id
+     where c.is_enabled and s.status = 'active' and c.next_due_at <= now()
+     order by c.next_due_at
+     limit $1`,
+    [limit],
+  );
 }
 
 /**
@@ -396,26 +394,36 @@ async function persistChunk(
 ): Promise<number> {
   if (documents.length === 0) return 0;
 
-  const { data: inserted, error } = await context.db
-    .from("digital_content_master")
-    .upsert(
-      documents.map((d) => ({
-        source_id: sourceId,
-        content_type: d.contentType,
-        content_text: d.contentText,
-        author_type: d.authorType,
-        publish_date: d.publishDate.toISOString(),
-        language: d.language,
-        source_url: d.sourceUrl,
-        content_hash: d.contentHash,
-      })),
-      { onConflict: "content_hash", ignoreDuplicates: true },
-    )
-    .select("content_id, content_hash");
+  // One statement per chunk: the rows travel as a single JSON parameter and
+  // are expanded server-side. ON CONFLICT DO NOTHING makes re-collection a
+  // no-op, and RETURNING yields only the rows that were genuinely new — only
+  // those are queued, or every cycle would re-run NLP over the whole corpus.
+  const newRows = await context.db.query<{ content_id: string; content_hash: string }>(
+    `insert into digital_content_master
+       (source_id, content_type, content_text, author_type, publish_date, language, source_url, content_hash)
+     select $1, x.content_type::content_type, x.content_text, x.author_type::author_type,
+            x.publish_date, x.language, x.source_url, x.content_hash
+     from jsonb_to_recordset($2::jsonb) as x(
+       content_type text, content_text text, author_type text, publish_date timestamptz,
+       language text, source_url text, content_hash text)
+     on conflict (content_hash) do nothing
+     returning content_id, content_hash`,
+    [
+      sourceId,
+      JSON.stringify(
+        documents.map((d) => ({
+          content_type: d.contentType,
+          content_text: d.contentText,
+          author_type: d.authorType,
+          publish_date: d.publishDate.toISOString(),
+          language: d.language,
+          source_url: d.sourceUrl,
+          content_hash: d.contentHash,
+        })),
+      ),
+    ],
+  );
 
-  if (error) throw new Error(`corpus write failed: ${error.message}`);
-
-  const newRows = inserted ?? [];
   if (newRows.length === 0) return 0;
 
   // Metadata for the rows that were actually new.
@@ -436,13 +444,19 @@ async function persistChunk(
     .filter((r): r is NonNullable<typeof r> => r !== null);
 
   if (metadataRows.length > 0) {
-    const { error: metadataError } = await context.db
-      .from("content_metadata")
-      .upsert(metadataRows, { onConflict: "content_id", ignoreDuplicates: true });
     // Metadata is supplementary; losing it must not cost us the document.
-    if (metadataError) {
-      context.log(`[collect] metadata write failed: ${metadataError.message}`);
-    }
+    await context.db
+      .query(
+        `insert into content_metadata (content_id, location, topic, author, engagement_count, raw_payload)
+         select x.content_id, x.location, x.topic, x.author, x.engagement_count, x.raw_payload
+         from jsonb_to_recordset($1::jsonb) as x(
+           content_id uuid, location text, topic text, author text, engagement_count integer, raw_payload jsonb)
+         on conflict (content_id) do nothing`,
+        [JSON.stringify(metadataRows)],
+      )
+      .catch((error: unknown) =>
+        context.log(`[collect] metadata write failed: ${error instanceof Error ? error.message : error}`),
+      );
   }
 
   await context.bus.publish(
@@ -525,28 +539,26 @@ export async function collectStage(context: PipelineContext): Promise<StageResul
         notes.push(`${config.source.source_name}:FAILED`);
         context.log(`[collect] ${config.source.source_name} failed: ${detail}`);
 
-        await context.db.from("real_time_alert").insert({
+        await raiseAlerts(context, [{
           trigger_type: "source_failure",
           title: `Collection failed: ${config.source.source_name}`,
           description: detail.slice(0, 500),
           severity: "medium",
           source_id: config.source_id,
-        });
+        }]);
       } finally {
         // Advance the schedule whether or not collection succeeded. Leaving
         // next_due_at in the past would make a permanently broken source
         // monopolise every subsequent tick. The cursor only moves on success,
         // so a failed poll resumes from where the last good one stopped.
-        await context.db
-          .from("source_configuration")
-          .update({
-            last_collected_at: new Date().toISOString(),
-            next_due_at: new Date(
-              Date.now() + config.collection_frequency * 1000,
-            ).toISOString(),
-            ...(cursor ? { collection_cursor: cursor as Json } : {}),
-          })
-          .eq("configuration_id", config.configuration_id);
+        await context.db.query(
+          `update source_configuration
+           set last_collected_at = now(),
+               next_due_at = now() + make_interval(secs => $2),
+               collection_cursor = coalesce($3::jsonb, collection_cursor)
+           where configuration_id = $1`,
+          [config.configuration_id, config.collection_frequency, cursor ? JSON.stringify(cursor) : null],
+        );
       }
     }
 

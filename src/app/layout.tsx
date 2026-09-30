@@ -3,7 +3,10 @@ import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import { Header } from "@/components/shell/Header";
 import { MobileNav, Sidebar } from "@/components/shell/Sidebar";
+import { headers } from "next/headers";
+import { redirect } from "next/navigation";
 import { getCurrentUser, isSimulationMode } from "@/lib/auth";
+import { PATHNAME_HEADER, isPublicPath } from "@/lib/auth/session-cookie";
 
 /**
  * Typefaces.
@@ -43,9 +46,16 @@ export default async function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   const user = await getCurrentUser();
 
-  // The login route renders its own full-page layout. Detecting it by the
-  // absence of a user rather than by pathname keeps this a Server Component —
-  // reading the pathname here would force the whole shell to the client.
+  // The proxy only checks that a session cookie exists. A cookie whose session
+  // has expired or been signed out gets past it, and is caught here: on a
+  // protected path with no verified user, go to sign-in rather than render an
+  // analytical page with nothing in it.
+  const pathname = (await headers()).get(PATHNAME_HEADER) ?? "/";
+  if (!user && !isPublicPath(pathname)) {
+    redirect(`/login?next=${encodeURIComponent(pathname)}`);
+  }
+
+  // The login and registration routes render their own full-page layout.
   if (!user) {
     return (
       <html lang="en" suppressHydrationWarning className={`${inter.variable} ${jetbrainsMono.variable}`}>

@@ -13,7 +13,7 @@ import { TopicRiver } from "@/components/charts/TopicRiver";
 import { Sparkline } from "@/components/charts/primitives";
 import { getTopicEvolution } from "@/lib/queries";
 import { PageExplainer, Term } from "@/components/ui/Explainer";
-import type { TopicEvolutionRow } from "@/lib/supabase/types";
+import type { TopicEvolutionRow } from "@/lib/db/types";
 
 export const metadata = { title: "Topic Evolution" };
 export const dynamic = "force-dynamic";
@@ -86,13 +86,16 @@ export default async function TopicsPage() {
         question={<>What subjects is the corpus discussing, and how is that changing over time?</>}
         method={
           <>
-            Every sliding window is factorised into{" "}
-            <Term definition="Non-negative matrix factorisation: decomposes the document-word matrix into topics and document mixtures. Non-negativity means a topic is always a set of words added together, never subtracted, which is what makes the output readable.">
-              latent topics
+            Every document is read by a multilingual{" "}
+            <Term definition="multilingual-e5-large: a transformer that turns a document into a 1,024-number vector, placing documents about the same subject near each other even when they share no words.">
+              language model
             </Term>{" "}
-            using only vocabulary <strong>both registers share</strong>, so topics
-            come out as subjects rather than as speakers. Topics are then matched
-            across windows by their word distributions, so one keeps its history.
+            and each sliding window&rsquo;s documents are grouped into topics, with{" "}
+            <strong>the writing style of each register removed first</strong>, so
+            topics come out as subjects rather than as speakers. Each topic starts
+            from where it was last window, so one keeps its history. Its label is
+            the words most typical of its documents compared with others from the
+            same register.
           </>
         }
         readIt={

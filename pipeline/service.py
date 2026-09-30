@@ -20,7 +20,8 @@ racing it.
 Endpoints
 ---------
 GET  /health            readiness, including whether the models are resident
-POST /fit_topics        dynamic topic model for one window
+POST /embed             embed documents and store them (the NLP stage)
+POST /fit_topics        dynamic topic model for one window, on stored embeddings
 POST /extract_phrases   noun-phrase concepts by POS tagging
 POST /detect_drift      diachronic semantic shift between two windows
 """
@@ -34,12 +35,10 @@ from contextlib import asynccontextmanager
 
 import numpy as np
 from fastapi import FastAPI
-from scipy.sparse import csr_matrix
 from pydantic import BaseModel, Field
 
-from . import drift, dtm
+from . import drift, store, topics
 from .entities import extract_phrases
-from .vectorise import register_weights, vectorise
 
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 
@@ -52,6 +51,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 #: window and mark the stage failed.
 _models_ready = False
 
+#: The document encoder (multilingual-e5-large), which topics depend on.
+_encoder_ready = False
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -62,7 +64,7 @@ async def lifespan(app: FastAPI):
     slow, and makes the healthcheck lie — the service would report ready while
     still unable to answer.
     """
-    global _models_ready
+    global _models_ready, _encoder_ready
     started = time.perf_counter()
     logger.info("loading models")
     try:
@@ -70,12 +72,20 @@ async def lifespan(app: FastAPI):
 
         _tagger()
         _models_ready = True
-        logger.info("models ready in %.2fs", time.perf_counter() - started)
+        logger.info("POS model ready in %.2fs", time.perf_counter() - started)
     except Exception:  # noqa: BLE001
-        # A missing model must not prevent the service starting: topic
-        # modelling does not need it, and failing everything because one
-        # component is unavailable is worse than degrading the one component.
+        # A missing model must not prevent the service starting: failing
+        # everything because one component is unavailable is worse than
+        # degrading the one component.
         logger.exception("could not load the POS model; phrase extraction will be unavailable")
+    try:
+        from .encoder import encoder
+
+        encoder()
+        _encoder_ready = True
+        logger.info("encoder ready in %.2fs", time.perf_counter() - started)
+    except Exception:  # noqa: BLE001
+        logger.exception("could not load the document encoder; topics will be unavailable")
     yield
 
 
@@ -84,71 +94,111 @@ app = FastAPI(title="Live Digital Ethnography · AI pipeline", lifespan=lifespan
 
 @app.get("/health")
 def health() -> dict:
-    return {"ok": True, "modelsReady": _models_ready}
+    return {"ok": True, "modelsReady": _models_ready and _encoder_ready,
+            "posReady": _models_ready, "encoderReady": _encoder_ready}
+
+
+def _encode(texts: list[str]) -> np.ndarray:
+    from .encoder import encoder
+
+    return encoder().embed_documents(texts)
+
+
+class EmbedRequest(BaseModel):
+    contentIds: list[str]
+    documents: list[str]
+
+
+@app.post("/embed")
+def embed(request: EmbedRequest) -> dict:
+    """Embed the documents not yet embedded, and store them."""
+    if not _encoder_ready:
+        return {"ok": False, "error": "the document encoder is not loaded"}
+    if len(request.contentIds) != len(request.documents):
+        return {"ok": False, "error": "contentIds and documents differ in length"}
+    started = time.perf_counter()
+    _, computed = store.ensure(request.contentIds, request.documents, _encode)
+    return {"ok": True, "computed": computed, "documents": len(request.documents),
+            "elapsedSeconds": round(time.perf_counter() - started, 4)}
 
 
 class TopicRequest(BaseModel):
+    contentIds: list[str]
     documents: list[str]
     registers: list[str]
     stopWords: list[str] = Field(default_factory=list)
     nTopics: int = 12
-    previousH: list[list[float]] | None = None
-    previousTerms: list[str] | None = None
+    #: Previous centroids by model row, raw embedding space; null for a free row.
+    prior: list[list[float] | None] | None = None
     evolutionRate: float = 0.0
-    freeRows: list[bool] | None = None
     randomState: int = 42
 
 
 @app.post("/fit_topics")
 def fit_topics(request: TopicRequest) -> dict:
-    """Vectorise a window and fit one slice of the dynamic topic model."""
+    """Fit one window of the dynamic topic model on document embeddings.
+
+    Embeddings are read from the database; documents analysed before the
+    encoder existed are embedded here, once, and stored.
+    """
+    if not _encoder_ready:
+        return {"ok": False, "error": "the document encoder is not loaded"}
     if not request.documents:
         return {"ok": False, "error": "no documents supplied"}
-    if len(request.registers) != len(request.documents):
-        return {"ok": False, "error": "registers and documents differ in length"}
+    if not (len(request.registers) == len(request.documents) == len(request.contentIds)):
+        return {"ok": False, "error": "contentIds, documents and registers differ in length"}
 
     started = time.perf_counter()
-    vectorised = vectorise(
-        request.documents,
+    embeddings, computed = store.ensure(request.contentIds, request.documents, _encode)
+    embedded_at = time.perf_counter()
+
+    prior = None
+    anchored = None
+    if request.prior:
+        dim = embeddings.shape[1]
+        prior = np.full((len(request.prior), dim), np.nan)
+        anchored = []
+        for row, centroid in enumerate(request.prior):
+            usable = centroid is not None and len(centroid) == dim
+            if usable:
+                prior[row] = centroid
+            anchored.append(usable)
+
+    fitted = topics.fit(
+        embeddings,
         request.registers,
-        stop_words=request.stopWords or None,
-    )
-
-    if vectorised.matrix.shape[1] == 0:
-        return {"ok": False, "error": "no terms survived vectorisation"}
-
-    weights = register_weights(request.registers)
-    model = dtm.fit(
-        csr_matrix(vectorised.matrix.multiply(weights[:, None])),
-        vectorised.terms,
         request.nTopics,
-        previous_h=np.asarray(request.previousH, dtype=np.float64) if request.previousH else None,
-        previous_terms=request.previousTerms,
+        prior=prior,
+        anchored=anchored,
         evolution_rate=request.evolutionRate,
-        free_rows=request.freeRows,
         random_state=request.randomState,
     )
-
-    # Undo the weighting on W, so memberships and topic mass describe documents
-    # rather than the weights. See vectorise.register_weights.
-    model.w = model.w / weights[:, None]
+    fitted.top_terms, fitted.vocabulary = topics.label_topics(
+        request.documents,
+        request.registers,
+        fitted.labels,
+        len(fitted.centroids),
+        set(request.stopWords),
+    )
 
     return {
         "ok": True,
-        "topics": dtm.describe(model),
-        "assignments": dtm.assign(model),
-        # The topic-term matrix goes back so the worker can store it and hand it
+        "topics": topics.describe(fitted),
+        "assignments": [
+            {"topicIndex": int(label), "confidence": round(float(conf), 4)}
+            for label, conf in zip(fitted.labels, fitted.confidence)
+        ],
+        # Raw-space centroids go back so the worker can store them and hand them
         # to the next window as the prior. This is what carries the model
         # through time; without it every window would start blind.
-        "h": model.h.tolist(),
-        "terms": model.terms,
-        "continued": model.continued,
-        "error": model.error,
-        "objective": model.objective,
-        "iterations": model.n_iter,
-        "sharedVocabulary": vectorised.shared_vocabulary,
-        "registerRestricted": vectorised.register_restricted,
+        "centroids": [[round(float(v), 6) for v in row] for row in fitted.centroids],
+        "continued": fitted.continued,
+        "inertia": fitted.inertia,
+        "iterations": fitted.n_iter,
+        "vocabulary": fitted.vocabulary,
+        "embedded": computed,
         "documents": len(request.documents),
+        "embedSeconds": round(embedded_at - started, 4),
         "elapsedSeconds": round(time.perf_counter() - started, 4),
     }
 

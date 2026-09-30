@@ -11,7 +11,7 @@
  * it thereafter, so a fresh database becomes usable without a seeding step.
  */
 
-import type { AiModel, ModelType } from "@/lib/supabase/types";
+import type { AiModel, ModelType } from "@/lib/db/types";
 import { EMBEDDING_DIM, EMBEDDING_MODEL_NAME } from "@/lib/nlp/embeddings";
 import type { PipelineContext } from "./context";
 
@@ -43,15 +43,20 @@ const DEFINITIONS: Record<ModelType, ModelDefinition> = {
     },
   },
   topic_model: {
-    model_name: "windowed-nmf",
-    algorithm: "Non-negative matrix factorisation, Lee & Seung multiplicative updates",
-    framework: "typescript",
-    version: "1.0.0",
+    model_name: "embedding-dynamic-kmeans",
+    algorithm:
+      "k-means on multilingual-e5-large document embeddings with LEACE register erasure, " +
+      "a Gaussian prior on each row's centroid from the previous window, and " +
+      "register-stratified log-odds labels",
+    framework: "python",
+    version: "2.0.0",
     parameters: {
-      objective: "frobenius",
-      max_iterations: 200,
-      tolerance: 1e-4,
-      matching: "greedy cosine over topic-term vectors",
+      encoder: "intfloat/multilingual-e5-large",
+      register_erasure: "LEACE, fitted per window",
+      register_mass: "equal",
+      evolution_rate: 0.35,
+      restarts: 5,
+      identity: "model row ownership; cosine over labels for returning topics",
     },
   },
   embedding_model: {
@@ -103,44 +108,34 @@ export async function ensureModel(
 
   const definition = DEFINITIONS[type];
 
-  const { data: existing, error: readError } = await context.db
-    .from("ai_model_master")
-    .select("*")
-    .eq("model_name", definition.model_name)
-    .eq("version", definition.version)
-    .maybeSingle();
-
-  if (readError) throw new Error(`model registry read failed: ${readError.message}`);
+  const existing = await context.db.one<AiModel>(
+    "select * from ai_model_master where model_name = $1 and version = $2",
+    [definition.model_name, definition.version],
+  );
 
   if (existing) {
-    const model = existing as AiModel;
-    cache.set(type, model);
-    return model;
+    cache.set(type, existing);
+    return existing;
   }
 
   // The partial unique index allows only one active model per type, so any
-  // previous active row for this type has to stand down first.
-  await context.db
-    .from("ai_model_master")
-    .update({ is_active: false })
-    .eq("model_type", type)
-    .eq("is_active", true);
+  // previous active row for this type stands down in the same transaction.
+  const created = await context.db.transaction(async (tx) => {
+    await tx.query(
+      "update ai_model_master set is_active = false where model_type = $1 and is_active",
+      [type],
+    );
+    return tx.one<AiModel>(
+      `insert into ai_model_master
+         (model_name, model_type, algorithm, framework, version, parameters, is_active)
+       values ($1, $2, $3, $4, $5, $6, true)
+       returning *`,
+      [definition.model_name, type, definition.algorithm, definition.framework,
+        definition.version, JSON.stringify(definition.parameters)],
+    );
+  });
 
-  const { data: created, error: writeError } = await context.db
-    .from("ai_model_master")
-    .insert({
-      model_name: definition.model_name,
-      model_type: type,
-      algorithm: definition.algorithm,
-      framework: definition.framework,
-      version: definition.version,
-      parameters: definition.parameters,
-      is_active: true,
-    })
-    .select("*")
-    .single();
-
-  if (writeError) throw new Error(`model registration failed: ${writeError.message}`);
+  if (!created) throw new Error(`model registration failed for ${definition.model_name}`);
 
   const model = created as AiModel;
   cache.set(type, model);

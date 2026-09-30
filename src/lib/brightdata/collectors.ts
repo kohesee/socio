@@ -16,7 +16,7 @@
  */
 
 import { createHash } from "node:crypto";
-import type { AuthorType, ContentType, SourceType } from "@/lib/supabase/types";
+import type { AuthorType, ContentType, SourceType } from "@/lib/db/types";
 import { extractFromHtml } from "./extract";
 
 /**

@@ -44,6 +44,7 @@ const NAV: NavGroup[] = [
       { href: "/topics", label: "Topic Evolution", description: "What is discussed, over time" },
       { href: "/drift", label: "Semantic Drift", description: "Words changing meaning" },
       { href: "/narrative-gap", label: "State vs Grassroots", description: "Register comparison" },
+      { href: "/research", label: "Who Moves Whose Meaning", description: "The research study" },
     ],
   },
   {

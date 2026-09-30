@@ -1,8 +1,8 @@
 /**
  * Kafka driver for the stream bus.
  *
- * Implements the same `StreamBus` contract as `PostgresStreamBus`, so selecting
- * it is an environment variable and no pipeline stage changes.
+ * Implements the `StreamBus` contract (bus.ts), so no pipeline stage knows it is
+ * talking to a broker.
  *
  * ── Mapping a queue contract onto a log ─────────────────────────────────────
  *

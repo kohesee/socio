@@ -17,6 +17,13 @@ It answers three questions continuously:
    official communication and public discourse, including terms observed
    crossing from one into the other.
 
+And one research question, over a corpus snapshot rather than continuously:
+**who moves whose meaning?** When the state and the public use the same word,
+do they use it the same way, and when their usage converges, which side moves
+first? The method and findings are written up as a paper draft in
+[docs/RESEARCH.md](docs/RESEARCH.md), and `npm run study` publishes the latest
+run to the dashboard's *Who Moves Whose Meaning* page.
+
 ---
 
 ## Running it
@@ -25,17 +32,20 @@ It answers three questions continuously:
 docker compose up
 ```
 
-That is the whole thing: Postgres, the Supabase API surface, Kafka, the Python
-AI service, the web application and the pipeline worker. It applies the
-migrations, seeds the corpus and runs the backfill. The dashboard is at
+That is the whole thing: PostgreSQL (with pgvector), Kafka, the Python AI
+service, the web application and the pipeline worker. It applies the
+migrations, seeds the sources and starts collecting. The dashboard is at
 <http://localhost:3000>.
 
 | | |
 |---|---|
 | Web application | <http://localhost:3000> |
-| Supabase API | <http://localhost:54331> |
 | Postgres | `postgres://postgres:postgres@localhost:54332/postgres` |
 | Kafka | `localhost:29092` |
+
+There is no Supabase and no hosted service: the browser talks only to the web
+application, which talks to Postgres. Accounts, sessions and row-level security
+live in the database itself (see [Security posture](#security-posture)).
 
 ### The GPU
 
@@ -57,10 +67,12 @@ is affected; nothing else in the pipeline changes.
 
 ## The AI pipeline runs in Python
 
-The modelling layer is Python, as the specification asks: scikit-learn for
-TF-IDF and NMF, NumPy for the temporal prior that makes the topic model
-dynamic, and PyTorch for the part-of-speech tagging behind concept extraction.
-It runs as a FastAPI service so the models load once rather than per window.
+The modelling layer is Python, as the specification asks: PyTorch for the
+multilingual-e5-large document encoder the topic model runs on and for the
+part-of-speech tagging behind concept extraction; NumPy and scikit-learn for
+the topic model itself (register erasure, k-means with a temporal prior) and
+semantic drift. It runs as a FastAPI service so the models load once rather
+than per window.
 
 The web application and the pipeline orchestration stay TypeScript.
 
@@ -69,8 +81,7 @@ The web application and the pipeline orchestration stay TypeScript.
 pip install -r pipeline/requirements.txt -r pipeline/requirements-service.txt
 uvicorn pipeline.service:app --port 8000
 
-python pipeline/tests/test_dtm.py   # 8 checks, including agreement with sklearn
-npm test                            # 16 checks on the TypeScript side
+npm test          # every Python test file: topics, drift, study method, guards
 ```
 
 `AI_SERVICE_URL` points the worker at the service; it defaults to
@@ -82,8 +93,14 @@ npm test                            # 16 checks on the TypeScript side
 npm install
 ```
 
+Start Postgres and Kafka, then build the schema:
+
 ```bash
 npm run db:start
+```
+
+```bash
+npm run db:reset
 ```
 
 ```bash
@@ -139,13 +156,13 @@ fixture: `npm run sources -- synthetic`, then `npm run worker -- --bootstrap`.
 | Layer | Implementation |
 | --- | --- |
 | Collection | PIB + Reddit (Arctic Shift) + RSS, keyless; Bright Data optional; snapshot replay |
-| Streaming | **Apache Kafka**, or a Postgres queue — one interface, pick by env var |
-| NLP | Tokenisation, TF-IDF, rule-based sentiment, gazetteer entity extraction |
-| Topics | NMF over **sliding windows**, fitted on shared vocabulary, matched across windows |
+| Streaming | **Apache Kafka** (the only bus), with retry and dead-letter topics |
+| NLP | Tokenisation, rule-based sentiment, gazetteer entity extraction, document embeddings (multilingual-e5-large) |
+| Topics | k-means on **register-erased embeddings** (LEACE) over sliding windows, with a temporal prior that carries each topic's row forward |
 | Semantic shift | PPMI co-occurrence → truncated SVD → orthogonal Procrustes → local neighbourhood measure |
 | Register comparison | Per-topic log-odds between official and public vocabulary |
 | Knowledge graph | Postgres with a recursive-CTE traversal function |
-| Storage | Supabase Postgres, all 20 tables from the specification, pgvector, RLS |
+| Storage | PostgreSQL 17 + pgvector, all 20 tables from the specification, RLS on every table |
 | Dashboard | Next.js 16 App Router, server components, inline-SVG charts |
 
 Everything runs in TypeScript with no ML runtime, no model downloads and no GPU.
@@ -159,21 +176,20 @@ The reasoning behind that is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | --- | --- |
 | `npm run dev` | Dashboard at <http://localhost:3000> |
 | `npm run build` | Production build |
-| `npm run db:start` / `db:stop` | Local Supabase stack |
-| `npm run db:reset` | Recreate the database from migrations + seed |
-| `npm run db:types` | Regenerate `database.types.ts` from the live schema |
+| `npm run db:start` / `db:stop` | Postgres + Kafka in Docker |
+| `npm run db:migrate` | Apply pending migrations, and the seed once |
+| `npm run db:reset` | Drop everything (including the pipeline's Kafka topics) and rebuild |
 | `npm run setup:user` | Create a researcher account and link it |
 | `npm run worker` | Run the pipeline continuously |
 | `npm run worker -- --once` | One tick |
 | `npm run worker -- --bootstrap` | Drain the backlog, then replay every window |
 | `npm run worker -- --only collect,nlp` | Run selected stages |
-| `npm run kafka:up` / `kafka:down` | Local Kafka broker + web UI on :8080 |
 | `npm run test:kafka` | Integration-test the Kafka driver (publish, ack, retry, DLQ) |
 | `npm run corpus` | Regenerate the simulation corpus |
 | `npm run corpus:real` | Fetch real PIB + Reddit text into `data/corpus-real/` (`--days N`) |
 | `npm run sources -- real\|synthetic` | Choose which sources are active |
 | `npm run probe` | Run topics, drift and lexicon over a snapshot without the database |
-| `npm run diagnose -- gateway` | Full drift ranking + a term's neighbours per window |
+| `npm run study` | The research study: usage-type gaps, direction, take-ups (see [docs/RESEARCH.md](docs/RESEARCH.md)); publishes to the dashboard unless `--no-publish` |
 | `npm run smoke` | Sign in and assert every route renders |
 | `npm run typecheck` | `tsc --noEmit` |
 
@@ -195,10 +211,11 @@ autocorrelated — noted wherever it matters.
 - **collect** — walks source configurations that are due, pulls records through
   Bright Data (or the bundled corpus), normalises them and writes to the corpus.
   Deduplicated on a content hash, so collection is idempotent.
-- **nlp** — per document: sentiment, TF-IDF keywords, entities, graph edges.
+- **nlp** — per document: sentiment, keywords, entities, graph edges, and the
+  document's embedding.
   This is the only stage that is per-document; the rest need a whole window.
-- **topics** — refits NMF over a weekly window and matches the result against
-  stored topic-term distributions, so a persisting topic keeps its row and
+- **topics** — fits the topic model over a weekly window, starting each live
+  topic from last window's centroid, so a persisting topic keeps its row and
   accumulates a timeline. Topics with no documents for three windows retire.
 - **lexicon** — finds vocabulary distinctively used by one register via
   log-odds-with-prior, and records the date a public coinage first appears in
@@ -260,32 +277,18 @@ pipeline recovers all three:
 | `queue fatigue` coined publicly in week 3, adopted officially in week 8 | weeks 3 → 8 | lexicon entry with `adopted_by_state_on` ~35 days later |
 | Water-supply discussion triples | week 7 | `topic_explosion` alert |
 
-`npm run diagnose -- gateway` prints the full drift ranking plus the term's
-nearest neighbours in each window, which should show the sense flip directly:
-
-```
-baseline neighbours:  checkpoint, freight, bypass, corridor, toll
-current neighbours:   portal, tokens, layer, login, database
-```
+`npm run probe -- data/corpus --current 2026-09-06 --skip topics,lexicon` shows
+the planted `gateway` shift directly: it is the only term the noise-controlled
+drift measure flags that week (road, toll → portal, login).
 
 ---
 
-## Running on Kafka
+## Kafka
 
-The stream bus has two drivers behind one interface. Postgres is the default;
-set `KAFKA_BROKERS` and the pipeline uses Kafka instead, with no code change.
-
-```bash
-npm run kafka:up
-```
-
-```bash
-KAFKA_BROKERS=localhost:9092 npm run worker -- --bootstrap
-```
-
-Topics (`parsed.content`, plus `.retry` and `.dlq` companions) are provisioned
-automatically. Consumer lag and the dead-letter queue are visible at
-<http://localhost:8080>.
+Kafka is the stream bus between collection and analysis, and it is required:
+`npm run db:start` runs a single-node broker (KRaft, no ZooKeeper) with the host
+listener on `localhost:29092`. Topics (`parsed.content`, plus `.retry` and
+`.dlq` companions) are provisioned automatically.
 
 The driver maps a queue contract onto a log honestly rather than pretending
 Kafka is a queue: offsets are committed only across a gap-free prefix of acked
@@ -294,10 +297,12 @@ incremented attempt header so a poison message cannot block its partition. Past
 the attempt budget it goes to the dead-letter topic. `npm run test:kafka`
 exercises all of that against a real broker.
 
-**Which to use.** Postgres lets a document be written to the corpus and enqueued
-in one transaction, which no external broker can offer, and is the better choice
-for a single worker. Kafka buys independent consumer groups, replay from an
-arbitrary offset, and horizontal scale across partitions.
+A document is written to Postgres and then published to Kafka — two systems, so
+a crash between them could leave a document stored and never analysed. The NLP
+stage sweeps for such documents whenever the topic is empty, so they are picked
+up on a later tick rather than lost. `npm run db:reset` deletes the pipeline's
+topics along with the schema; otherwise a fresh database would be handed the
+previous corpus's messages.
 
 ---
 
@@ -337,13 +342,15 @@ equally; the lexicon counts documents; neither is fully immune to the gap.
 real corpus would be lower. Template-generated registers share less surface text
 than real ones do. The metric is behaving correctly; the fixture is extreme.
 
-**Topics are fitted on shared vocabulary, deliberately.** Without that
-restriction NMF finds the register split before it finds any subject — measured
-on this corpus, unrestricted topics came out as "sanctioned outlay · utilised"
-holding 134 official documents and zero public ones. Restricting the
-factorisation to words both registers use removes the register signal and leaves
-the subject signal. The excluded vocabulary is not lost; it is exactly what the
-align stage reports per topic.
+**Register is erased before topics are fitted, deliberately.** Clustered as
+they are, embeddings split documents by who wrote them before what they are
+about — a press release differs in style from a Reddit post on every subject.
+LEACE removes every linear trace of register from the window's embeddings
+first; `pipeline/tests/test_topics.py` shows the same data clustered without it
+putting the state in topics of its own. (The TF-IDF + NMF model this replaced
+had the same problem and could only fix it by fitting on words both registers
+use, which discarded most of the vocabulary.) See
+[docs/METHODS.md](docs/METHODS.md) §4.
 
 **Word-level register alignment was built and rejected.** Pairing each official
 term with its nearest public neighbour in a shared embedding space produced
@@ -414,14 +421,21 @@ Two further constraints the specification implies:
 ## Security posture
 
 - Every analytical route requires an authenticated researcher. `proxy.ts`
-  redirects anonymous requests to `/login`.
-- RLS is enabled on all 24 tables with 33 policies. Reads require a registered
-  researcher; the only permitted writes are validating a shift, acknowledging an
-  alert, and authoring or running a hypothesis.
-- The ingestion queue has RLS enabled and **no policy**, so it is unreachable
-  through the Data API.
-- The service role key is used by exactly one thing — the pipeline worker.
-  `lib/supabase/admin.ts` throws if it is ever constructed in browser code.
+  redirects requests without a session cookie to `/login`; the layout verifies
+  the session against the database and redirects stale ones.
+- Accounts live in `auth.users` with scrypt password hashes. Sessions are
+  random 256-bit tokens in an httpOnly cookie; the database stores only their
+  SHA-256, so a copy of the sessions table cannot be replayed. Signing out
+  deletes the row.
+- RLS is enabled on all 26 tables with 36 policies, written against
+  `auth.uid()`. The web application runs every query on a researcher's behalf
+  in a transaction that assumes the `authenticated` role and sets `app.user_id`,
+  which `auth.uid()` reads — so the policies, not the page code, decide what a
+  researcher sees. Reads require a registered researcher; the only permitted
+  writes are validating a shift, acknowledging an alert, and authoring or
+  running a hypothesis.
+- The pipeline worker connects as the database owner, which RLS does not
+  restrict. Nothing in the browser can reach the database at all.
 - Policy helper functions are `SECURITY DEFINER` with a pinned `search_path`.
 
 ---
@@ -430,7 +444,8 @@ Two further constraints the specification implies:
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the specification maps onto
   the implementation, and where it deliberately diverges
-- [docs/SETUP.md](docs/SETUP.md) — local setup, hosted Supabase, deployment
+- [docs/SETUP.md](docs/SETUP.md) — local setup and deployment
+- [docs/RESEARCH.md](docs/RESEARCH.md) — the research study: who moves whose meaning
 - [docs/BRIGHTDATA.md](docs/BRIGHTDATA.md) — collecting from live sources
 - [docs/METHODS.md](docs/METHODS.md) — the algorithms, with references
 
@@ -439,14 +454,18 @@ Two further constraints the specification implies:
 ## Project layout
 
 ```
-supabase/migrations/   13 migrations: the 20 spec tables, views, functions, RLS
-supabase/seed.sql      sources, research team, hypotheses
-src/lib/nlp/           tokeniser, TF-IDF, sentiment, linear algebra, embeddings,
-                       topic model, metrics, entity extraction
+db/migrations/         the 20 spec tables, views, functions, RLS, accounts
+db/seed.sql            sources, research team, hypotheses
+pipeline/              Python AI service (encoder, topic model, drift, phrases)
+                       and the research study (usage types, calibrated
+                       convergence, Gemma labelling)
+src/lib/nlp/           tokeniser, TF-IDF keywords, sentiment, linear algebra,
+                       embeddings, topic labels, metrics, entity extraction
 src/lib/pipeline/      stream bus, six stages, orchestration, model registry
 src/lib/brightdata/    API client, dataset registry, source adapters, extraction
-src/lib/supabase/      browser / server / service-role clients, types
-src/app/               six analytical views + login + search
+src/lib/db/            Postgres pool, owner and researcher-scoped access, types
+src/lib/auth/          passwords, sessions, current user
+src/app/               seven analytical views + login + search
 src/components/        shell, cards, charts
 scripts/               worker, corpus generator, user setup, smoke test, drift diagnosis
 data/corpus/           the bundled simulation corpus

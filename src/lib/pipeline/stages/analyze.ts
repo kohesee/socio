@@ -3,7 +3,8 @@
  *
  * Drains the parsed-content topic, and for each document computes sentiment,
  * keywords, entities and token counts, then writes an `nlp_processing_result`
- * row and marks the document processed.
+ * row and marks the document processed. Each batch is also embedded (stored in
+ * `digital_content_master.embedding`) for the topic model.
  *
  * Everything here is per-document and order-independent, which is what lets the
  * batch be processed in one pass and the queue be drained by several workers at
@@ -15,11 +16,11 @@
 import { ANALYSIS_LANGUAGE } from "@/lib/collectors/text";
 import { analyzeSentiment } from "@/lib/nlp/sentiment";
 import { coOccurrenceEdges, extractEntities } from "@/lib/nlp/entities";
-import { extractPhrases } from "@/lib/pipeline/python";
+import { embedDocuments, extractPhrases } from "@/lib/pipeline/python";
 import { buildTfidf, topTerms } from "@/lib/nlp/tfidf";
 import { lexicalDiversity, ngrams, tokenStrings } from "@/lib/nlp/tokenize";
 import { stopwordsFor } from "@/lib/nlp/stopwords";
-import type { AuthorType, DigitalContent } from "@/lib/supabase/types";
+import type { AuthorType, DigitalContent } from "@/lib/db/types";
 import { TOPICS } from "../bus";
 import { type PipelineContext, type StageResult, runStage } from "../context";
 import { ensureModel } from "../models";
@@ -45,22 +46,36 @@ export async function analyzeStage(context: PipelineContext): Promise<StageResul
       context.config.batchSize,
     );
 
+    let contentIds = messages.map((m) => m.payload.content_id).filter(Boolean);
+
+    // Nothing on the topic: sweep for documents that were stored but never
+    // published. Writing to Postgres and publishing to Kafka are two systems,
+    // so a crash between them leaves a document collected and never analysed.
+    // Ten minutes' grace keeps the sweep from racing a publish in flight.
+    let swept = false;
     if (messages.length === 0) {
-      return { processed: 0, failed: 0, skipped: true, message: "queue empty" };
+      const orphans = await context.db.query<{ content_id: string }>(
+        `select content_id from digital_content_master
+         where processed_at is null and collected_at < now() - interval '10 minutes'
+         order by collected_at
+         limit $1`,
+        [context.config.batchSize],
+      );
+      if (orphans.length === 0) {
+        return { processed: 0, failed: 0, skipped: true, message: "queue empty" };
+      }
+      contentIds = orphans.map((o) => o.content_id);
+      swept = true;
     }
 
-    const contentIds = messages.map((m) => m.payload.content_id).filter(Boolean);
-
-    const { data: documents, error } = await context.db
-      .from("digital_content_master")
-      .select("content_id, content_text, author_type, publish_date, source_id, language")
-      .in("content_id", contentIds);
-
-    if (error) throw new Error(`could not load batch: ${error.message}`);
-
-    const loaded = (documents ?? []) as Array<
+    const loaded = await context.db.query<
       Pick<DigitalContent, "content_id" | "content_text" | "author_type" | "publish_date" | "source_id" | "language">
-    >;
+    >(
+      `select content_id, content_text, author_type, publish_date, source_id, language
+       from digital_content_master
+       where content_id = any($1::uuid[])`,
+      [contentIds],
+    );
 
     // Documents in other languages are kept in the corpus, verbatim, and not
     // analysed: the sentiment lexicon, stopwords and POS tagger here are
@@ -69,11 +84,10 @@ export async function analyzeStage(context: PipelineContext): Promise<StageResul
     const rows = loaded.filter((row) => row.language === ANALYSIS_LANGUAGE);
     const skippedIds = loaded.filter((row) => row.language !== ANALYSIS_LANGUAGE).map((row) => row.content_id);
     if (skippedIds.length > 0) {
-      const { error: skipError } = await context.db
-        .from("digital_content_master")
-        .update({ processed_at: new Date().toISOString() })
-        .in("content_id", skippedIds);
-      if (skipError) throw new Error(`could not mark non-English documents: ${skipError.message}`);
+      await context.db.query(
+        "update digital_content_master set processed_at = now() where content_id = any($1::uuid[])",
+        [skippedIds],
+      );
     }
 
     if (rows.length === 0) {
@@ -235,23 +249,48 @@ export async function analyzeStage(context: PipelineContext): Promise<StageResul
     }
 
     if (nlpRows.length > 0) {
-      const { error: writeError } = await context.db
-        .from("nlp_processing_result")
-        .upsert(nlpRows, { onConflict: "content_id,model_id" });
-      if (writeError) throw new Error(`nlp result write failed: ${writeError.message}`);
-
-      const { error: markError } = await context.db
-        .from("digital_content_master")
-        .update({ processed_at: new Date().toISOString() })
-        .in(
-          "content_id",
-          nlpRows.map((r) => r.content_id as string),
+      // The result and the processed mark in one transaction, so a document is
+      // never marked processed without its result, nor analysed twice because
+      // the mark was lost.
+      await context.db.transaction(async (tx) => {
+        await tx.query(
+          `insert into nlp_processing_result
+             (content_id, model_id, extracted_entities, sentiment_score, token_count, keywords)
+           select x.content_id, x.model_id, x.extracted_entities, x.sentiment_score, x.token_count, x.keywords
+           from jsonb_to_recordset($1::jsonb) as x(
+             content_id uuid, model_id uuid, extracted_entities jsonb,
+             sentiment_score double precision, token_count integer, keywords text[])
+           on conflict (content_id, model_id) do update
+             set extracted_entities = excluded.extracted_entities,
+                 sentiment_score    = excluded.sentiment_score,
+                 token_count        = excluded.token_count,
+                 keywords           = excluded.keywords,
+                 processing_date    = now()`,
+          [JSON.stringify(nlpRows)],
         );
-      if (markError) throw new Error(`could not mark documents processed: ${markError.message}`);
+        await tx.query(
+          "update digital_content_master set processed_at = now() where content_id = any($1::uuid[])",
+          [nlpRows.map((r) => r.content_id as string)],
+        );
+      });
     }
 
     await persistGraph(context, entityAccumulator, edgeAccumulator);
     await persistStatePatterns(context, rows, tfidf, tokenised);
+
+    // Embed the batch for the topic model now, rather than when its first
+    // window is fitted. Not fatal: the topic stage embeds whatever is still
+    // missing, so a failure here costs time later, not data.
+    const analysed = new Set(nlpRows.map((r) => r.content_id as string));
+    const toEmbed = rows.filter((row) => analysed.has(row.content_id));
+    let embedded: number | null = null;
+    if (toEmbed.length > 0) {
+      try {
+        embedded = (await embedDocuments(toEmbed.map((r) => r.content_id), toEmbed.map((r) => r.content_text))).computed;
+      } catch (error) {
+        context.log(`[nlp] embedding left to the topic stage: ${error instanceof Error ? error.message : error}`);
+      }
+    }
 
     // Ack only what was written. Anything that threw is nacked and will come
     // back after backoff, or dead-letter once its attempt budget is spent.
@@ -271,7 +310,9 @@ export async function analyzeStage(context: PipelineContext): Promise<StageResul
       failed,
       message:
         `entities:${entityAccumulator.size} edges:${edgeAccumulator.size} ttr:${diversity.toFixed(3)}` +
-        (skippedIds.length > 0 ? ` · ${skippedIds.length} non-English set aside` : ""),
+        (embedded !== null ? ` embedded:${embedded}` : "") +
+        (skippedIds.length > 0 ? ` · ${skippedIds.length} non-English set aside` : "") +
+        (swept ? " · recovered from the unpublished sweep" : ""),
     };
   });
 }
@@ -293,51 +334,38 @@ async function persistGraph(
   if (entities.size === 0) return;
 
   const today = new Date().toISOString().slice(0, 10);
-  const entityList = [...entities.values()];
 
-  const { data: existing } = await context.db
-    .from("cultural_knowledge_node")
-    .select("node_id, entity_name, entity_type, mention_count")
-    .in("entity_name", entityList.map((e) => e.name));
-
-  const existingByKey = new Map(
-    (existing ?? []).map((row) => [
-      `${row.entity_name.toLowerCase()}${KEY_SEPARATOR}${row.entity_type}`,
-      row,
-    ]),
-  );
-
-  const nodeRows = entityList.map((entity) => {
-    const key = `${entity.name.toLowerCase()}${KEY_SEPARATOR}${entity.type}`;
-    const previous = existingByKey.get(key);
-    const mentionCount = (previous?.mention_count ?? 0) + entity.count;
-
-    return {
-      entity_name: entity.name,
-      entity_type: entity.type,
-      mention_count: mentionCount,
-      // Provisional importance: log-damped mention count. Recomputed properly
-      // from graph centrality in the metrics stage.
-      importance_score: Math.log1p(mentionCount),
-      last_seen_date: today,
-    };
-  });
-
-  const { data: nodes, error: nodeError } = await context.db
-    .from("cultural_knowledge_node")
-    .upsert(nodeRows, { onConflict: "entity_name,entity_type" })
-    .select("node_id, entity_name");
-
-  if (nodeError) {
-    context.log(`[nlp] knowledge node write failed: ${nodeError.message}`);
+  // Mention counts are added in the statement itself, so two workers merging
+  // the same entity cannot each read the old count and overwrite the other.
+  // Importance is provisional (log-damped mentions) until the metrics stage
+  // recomputes it from graph centrality.
+  let nodes: Array<{ node_id: string; entity_name: string }>;
+  try {
+    nodes = await context.db.query<{ node_id: string; entity_name: string }>(
+      `insert into cultural_knowledge_node
+         (entity_name, entity_type, mention_count, importance_score, last_seen_date)
+       select x.entity_name, x.entity_type::entity_type, x.mention_count, ln(1 + x.mention_count), $2::date
+       from jsonb_to_recordset($1::jsonb) as x(entity_name text, entity_type text, mention_count integer)
+       on conflict (entity_name, entity_type) do update
+         set mention_count    = cultural_knowledge_node.mention_count + excluded.mention_count,
+             importance_score = ln(1 + cultural_knowledge_node.mention_count + excluded.mention_count),
+             last_seen_date   = excluded.last_seen_date
+       returning node_id, entity_name`,
+      [
+        JSON.stringify(
+          [...entities.values()].map((e) => ({ entity_name: e.name, entity_type: e.type, mention_count: e.count })),
+        ),
+        today,
+      ],
+    );
+  } catch (error) {
+    context.log(`[nlp] knowledge node write failed: ${error instanceof Error ? error.message : error}`);
     return;
   }
 
   if (edges.size === 0) return;
 
-  const nodeIdByName = new Map(
-    (nodes ?? []).map((n) => [n.entity_name.toLowerCase(), n.node_id]),
-  );
+  const nodeIdByName = new Map(nodes.map((n) => [n.entity_name.toLowerCase(), n.node_id]));
 
   const edgeRows = [...edges.values()]
     .map((edge) => {
@@ -371,11 +399,11 @@ async function persistGraph(
   // public. No edge in the graph ever ended up carrying evidence from both
   // sides, which made shared concepts — the whole point of the panel —
   // unreachable. See merge_knowledge_edges().
-  const { error: edgeError } = await context.db.rpc("merge_knowledge_edges", {
-    edges: edgeRows,
-  });
-
-  if (edgeError) context.log(`[nlp] knowledge edge write failed: ${edgeError.message}`);
+  await context.db
+    .query("select merge_knowledge_edges($1::jsonb)", [JSON.stringify(edgeRows)])
+    .catch((error: unknown) =>
+      context.log(`[nlp] knowledge edge write failed: ${error instanceof Error ? error.message : error}`),
+    );
 }
 
 /**
@@ -398,35 +426,36 @@ async function persistStatePatterns(
 
   if (stateIndices.length === 0) return;
 
-  const { data: communications, error } = await context.db
-    .from("state_communication_master")
-    .upsert(
-      stateIndices.map(({ row }) => ({
-        content_id: row.content_id,
-        government_department: "Unattributed",
-        policy_area: "General",
-        communication_date: row.publish_date.slice(0, 10),
-        communication_type: "announcement" as const,
-      })),
-      { onConflict: "content_id", ignoreDuplicates: true },
-    )
-    .select("communication_id, content_id");
+  const contentIds = stateIndices.map(({ row }) => row.content_id);
 
-  if (error) {
-    context.log(`[nlp] state communication write failed: ${error.message}`);
-    return;
-  }
+  // The department is the ministry PIB names on the release, carried in the
+  // document's metadata; the synthetic corpus has none and stays Unattributed.
+  const communications = await context.db.transaction(async (tx) => {
+    await tx.query(
+      `insert into state_communication_master
+         (content_id, government_department, policy_area, communication_date, communication_type)
+       select d.content_id,
+              coalesce(nullif(btrim(m.author), ''), 'Unattributed'),
+              'General',
+              d.publish_date::date,
+              (case when d.content_type = 'speech' then 'policy_speech' else 'press_release' end)::communication_type
+       from digital_content_master d
+       left join content_metadata m on m.content_id = d.content_id
+       where d.content_id = any($1::uuid[])
+       on conflict (content_id) do nothing`,
+      [contentIds],
+    );
+    return tx.query<{ communication_id: string; content_id: string }>(
+      "select communication_id, content_id from state_communication_master where content_id = any($1::uuid[])",
+      [contentIds],
+    );
+  }).catch((error: unknown) => {
+    context.log(`[nlp] state communication write failed: ${error instanceof Error ? error.message : error}`);
+    return null;
+  });
+  if (!communications) return;
 
-  // ignoreDuplicates returns only newly inserted rows, so re-read for the ones
-  // that already existed.
-  const { data: allCommunications } = await context.db
-    .from("state_communication_master")
-    .select("communication_id, content_id")
-    .in("content_id", stateIndices.map(({ row }) => row.content_id));
-
-  const communicationByContent = new Map(
-    (allCommunications ?? communications ?? []).map((c) => [c.content_id, c.communication_id]),
-  );
+  const communicationByContent = new Map(communications.map((c) => [c.content_id, c.communication_id]));
 
   const patternRows: Array<Record<string, unknown>> = [];
 
@@ -451,9 +480,18 @@ async function persistStatePatterns(
 
   if (patternRows.length === 0) return;
 
-  const { error: patternError } = await context.db
-    .from("state_rhetoric_pattern")
-    .upsert(patternRows, { onConflict: "communication_id,keyword" });
-
-  if (patternError) context.log(`[nlp] rhetoric pattern write failed: ${patternError.message}`);
+  await context.db
+    .query(
+      `insert into state_rhetoric_pattern (communication_id, keyword, theme, sentiment, frequency, tfidf_weight)
+       select x.communication_id, x.keyword, x.theme, x.sentiment, x.frequency, x.tfidf_weight
+       from jsonb_to_recordset($1::jsonb) as x(
+         communication_id uuid, keyword text, theme text, sentiment double precision,
+         frequency integer, tfidf_weight double precision)
+       on conflict (communication_id, keyword) do update
+         set sentiment = excluded.sentiment, frequency = excluded.frequency, tfidf_weight = excluded.tfidf_weight`,
+      [JSON.stringify(patternRows)],
+    )
+    .catch((error: unknown) =>
+      context.log(`[nlp] rhetoric pattern write failed: ${error instanceof Error ? error.message : error}`),
+    );
 }

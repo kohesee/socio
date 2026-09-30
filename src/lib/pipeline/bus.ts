@@ -1,29 +1,23 @@
 /**
- * Stream bus — the Kafka seam.
+ * Stream bus — the contract between collection and analysis.
  *
- * The spec names Apache Kafka as the streaming substrate. `StreamBus` is the
- * contract a Kafka driver and the Postgres driver below both satisfy:
- * at-least-once delivery, consumer-group-style exclusive claim, explicit ack,
- * and retry with backoff into a dead-letter state.
+ * Apache Kafka carries it (`KafkaStreamBus`, kafka-bus.ts). `StreamBus` is the
+ * contract the driver satisfies: at-least-once delivery, exclusive claim within
+ * a consumer group, explicit ack, and retry with backoff into a dead-letter
+ * topic.
  *
- * The Postgres implementation is the default and it is the right call at this
- * project's scale. A single ministry feed plus a few subreddits produces
- * thousands of documents a day, not millions a second; a broker would add a
- * second stateful system to operate, a second place for the corpus to be
- * half-written, and no throughput anyone needs. Running the queue inside the
- * same database as the corpus also buys something Kafka cannot: enqueueing a
- * document and marking it collected happen in one transaction, so the queue can
- * never disagree with the table it feeds.
+ * A Postgres-backed queue used to sit behind the same interface as the default,
+ * with Kafka opt-in. Kafka is now the only production driver: the
+ * specification names it, and a second queue implementation that nothing in
+ * production exercises is one that quietly stops working. The in-memory bus
+ * below remains for tests.
  *
- * What is given up is genuine and worth naming: no replay from an arbitrary
- * offset, no fan-out to independent consumer groups, and a throughput ceiling
- * set by Postgres row contention rather than by partitions. If this platform
- * ever ingests at a rate where those matter, `KafkaStreamBus` implements this
- * same interface and the pipeline stages do not change.
+ * The cost worth naming: a document is written to Postgres and then published
+ * to Kafka, two systems, so a crash between the two leaves a document stored
+ * but never analysed. Collection is idempotent on content hash and the NLP
+ * stage also sweeps unprocessed documents (see analyze.ts), so such a document
+ * is picked up on a later tick rather than lost.
  */
-
-import type { SupabaseClient } from "@supabase/supabase-js";
-import type { IngestionMessage } from "@/lib/supabase/types";
 
 export interface StreamMessage<T = Record<string, unknown>> {
   id: number | string;
@@ -70,89 +64,6 @@ export const TOPICS = {
   /** Window pairs that need drift measured. */
   DRIFT_WINDOW: "analysis.drift_window",
 } as const;
-
-export class PostgresStreamBus implements StreamBus {
-  constructor(private readonly db: SupabaseClient) {}
-
-  async publish(
-    topic: string,
-    messages: Array<{ payload: Record<string, unknown>; sourceId?: string | null }>,
-  ): Promise<number> {
-    if (messages.length === 0) return 0;
-
-    const rows = messages.map((m) => ({
-      topic,
-      payload: m.payload,
-      source_id: m.sourceId ?? null,
-    }));
-
-    const { error, count } = await this.db
-      .from("ingestion_queue")
-      .insert(rows, { count: "exact" });
-
-    if (error) throw new Error(`publish to ${topic} failed: ${error.message}`);
-    return count ?? rows.length;
-  }
-
-  async consume<T = Record<string, unknown>>(
-    topic: string,
-    batchSize: number,
-  ): Promise<Array<StreamMessage<T>>> {
-    // The claim has to be atomic against concurrent workers, which a plain
-    // select-then-update is not. dequeue_ingestion_batch does it in one
-    // statement with FOR UPDATE SKIP LOCKED.
-    const { data, error } = await this.db.rpc("dequeue_ingestion_batch", {
-      p_topic: topic,
-      p_batch_size: batchSize,
-      p_lease_seconds: 300,
-    });
-
-    if (error) throw new Error(`consume from ${topic} failed: ${error.message}`);
-
-    return ((data ?? []) as IngestionMessage[]).map((row) => ({
-      id: row.message_id,
-      topic: row.topic,
-      payload: row.payload as T,
-      sourceId: row.source_id,
-      attempts: row.attempts,
-    }));
-  }
-
-  async ack(messageId: number | string): Promise<void> {
-    const { error } = await this.db.rpc("complete_ingestion_message", {
-      p_message_id: Number(messageId),
-      p_succeeded: true,
-      p_error: null,
-    });
-    if (error) throw new Error(`ack ${messageId} failed: ${error.message}`);
-  }
-
-  async nack(messageId: number | string, errorMessage: string): Promise<void> {
-    const { error } = await this.db.rpc("complete_ingestion_message", {
-      p_message_id: Number(messageId),
-      p_succeeded: false,
-      // Truncated: a stack trace in a queue row helps nobody and bloats the table.
-      p_error: errorMessage.slice(0, 1000),
-    });
-    if (error) throw new Error(`nack ${messageId} failed: ${error.message}`);
-  }
-
-  async depth(topic: string): Promise<{ queued: number; running: number; failed: number }> {
-    const counts = await Promise.all(
-      (["queued", "running", "failed"] as const).map(async (status) => {
-        const { count, error } = await this.db
-          .from("ingestion_queue")
-          .select("message_id", { count: "exact", head: true })
-          .eq("topic", topic)
-          .eq("status", status);
-        if (error) throw new Error(`depth(${topic}) failed: ${error.message}`);
-        return count ?? 0;
-      }),
-    );
-
-    return { queued: counts[0], running: counts[1], failed: counts[2] };
-  }
-}
 
 /**
  * In-memory bus for tests.

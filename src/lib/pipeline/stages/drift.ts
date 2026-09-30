@@ -13,13 +13,11 @@
  * human has to read the documents and say so.
  */
 
-import { ANALYSIS_LANGUAGE } from "@/lib/collectors/text";
 import { sentences, tokenStrings } from "@/lib/nlp/tokenize";
 import { stopwordsFor } from "@/lib/nlp/stopwords";
 import { EMBEDDING_DIM } from "@/lib/nlp/embeddings";
 import { detectDriftInPython } from "@/lib/pipeline/python";
 import { type NamedTopic, describeSenseShift } from "@/lib/nlp/sense";
-import type { AuthorType } from "@/lib/supabase/types";
 import {
   type PipelineContext,
   type StageResult,
@@ -28,7 +26,9 @@ import {
   windowEnd,
   windowStart,
 } from "../context";
+import { raiseAlerts } from "../alerts";
 import { ensureModel } from "../models";
+import { loadWindow } from "../windows";
 
 /** A window with fewer documents than this cannot support a usable space. */
 const MIN_WINDOW_DOCUMENTS = 40;
@@ -58,46 +58,26 @@ async function loadWindowText(
   register: PipelineContext["config"]["driftRegister"],
 ): Promise<WindowText> {
   const stopwords = stopwordsFor("register-comparison");
-  const pageSize = 1000;
-
   const out: WindowText = { sentences: [], groups: [], documentCount: 0, grassrootsCount: 0 };
 
-  for (let offset = 0; ; offset += pageSize) {
-    let query = context.db
-      .from("digital_content_master")
-      .select("content_text, author_type")
-      .gte("publish_date", start.toISOString())
-      .lt("publish_date", end.toISOString())
-      // English only: see ANALYSIS_LANGUAGE.
-      .eq("language", ANALYSIS_LANGUAGE)
-      .not("processed_at", "is", null);
-    if (register !== "all") query = query.eq("author_type", register);
+  const documents = await loadWindow(context.db, start, end, {
+    registers: register === "all" ? undefined : [register],
+  });
 
-    const { data, error } = await query
-      .order("publish_date", { ascending: true })
-      .order("content_id", { ascending: true })
-      .range(offset, offset + pageSize - 1);
+  for (const row of documents) {
+    const documentIndex = out.documentCount;
+    out.documentCount++;
+    if (row.author_type === "grassroots") out.grassrootsCount++;
 
-    if (error) throw new Error(`could not load drift window: ${error.message}`);
-    if (!data || data.length === 0) break;
-
-    for (const row of data) {
-      const documentIndex = out.documentCount;
-      out.documentCount++;
-      if ((row.author_type as AuthorType) === "grassroots") out.grassrootsCount++;
-
-      for (const sentence of sentences(row.content_text)) {
-        const tokens = tokenStrings(sentence, { extraStopwords: stopwords });
-        // A two-token sentence gives the co-occurrence counter nothing to work
-        // with and mostly adds noise.
-        if (tokens.length >= 3) {
-          out.sentences.push(tokens);
-          out.groups.push(documentIndex);
-        }
+    for (const sentence of sentences(row.content_text)) {
+      const tokens = tokenStrings(sentence, { extraStopwords: stopwords });
+      // A two-token sentence gives the co-occurrence counter nothing to work
+      // with and mostly adds noise.
+      if (tokens.length >= 3) {
+        out.sentences.push(tokens);
+        out.groups.push(documentIndex);
       }
     }
-
-    if (data.length < pageSize) break;
   }
 
   return out;
@@ -131,11 +111,17 @@ async function storeVectors(
 
   if (rows.length === 0) return;
 
-  const { error } = await context.db
-    .from("embedding_store")
-    .upsert(rows, { onConflict: "term,window_start,model_name" });
-
-  if (error) context.log(`[drift] vector write failed: ${error.message}`);
+  await context.db
+    .query(
+      `insert into embedding_store (content_id, term, window_start, vector_data, model_name)
+       select null, x.term, x.window_start, x.vector_data::extensions.vector, x.model_name
+       from jsonb_to_recordset($1::jsonb) as x(term text, window_start date, vector_data text, model_name text)
+       on conflict (term, window_start, model_name) do update set vector_data = excluded.vector_data`,
+      [JSON.stringify(rows)],
+    )
+    .catch((error: unknown) =>
+      context.log(`[drift] vector write failed: ${error instanceof Error ? error.message : error}`),
+    );
 }
 
 export async function driftStage(
@@ -270,12 +256,13 @@ export async function driftStage(
      * subjects turns that into something readable ("moved from Road junction to
      * Portal login") without inventing a gloss. See nlp/sense.ts.
      */
-    const { data: topicRows } = await context.db
-      .from("topic_master")
-      .select("topic_id, topic_name, top_terms")
-      .is("retired_at", null);
+    const topicRows = await context.db.query<{
+      topic_id: string;
+      topic_name: string;
+      top_terms: Array<{ term: string; weight: number }> | null;
+    }>("select topic_id, topic_name, top_terms from topic_master where retired_at is null");
 
-    const namedTopics: NamedTopic[] = (topicRows ?? []).map((row) => ({
+    const namedTopics: NamedTopic[] = topicRows.map((row) => ({
       topicId: row.topic_id,
       name: row.topic_name,
       topTerms: (row.top_terms ?? []) as Array<{ term: string; weight: number }>,
@@ -370,19 +357,37 @@ export async function driftStage(
     // Reviewed rows are kept: a researcher's judgement is not the model's to
     // discard, and a confirmed finding that the current model would miss is
     // itself worth seeing.
-    const { error: clearError } = await context.db
-      .from("semantic_shift_analysis")
-      .delete()
-      .eq("detection_date", detectionDate)
-      .is("review_outcome", null);
-
-    if (clearError) throw new Error(`could not clear stale drift rows: ${clearError.message}`);
-
-    const { error: shiftError } = await context.db
-      .from("semantic_shift_analysis")
-      .upsert(shiftRows, { onConflict: "term,detection_date" });
-
-    if (shiftError) throw new Error(`drift write failed: ${shiftError.message}`);
+    // Clear and rewrite in one transaction, so a reader never sees the window
+    // with its detections half replaced.
+    await context.db.transaction(async (tx) => {
+      await tx.query(
+        "delete from semantic_shift_analysis where detection_date = $1::date and review_outcome is null",
+        [detectionDate],
+      );
+      await tx.query(
+        `insert into semantic_shift_analysis
+           (term, original_context, new_context, shift_score, noise_floor, excess_score, detection_date,
+            baseline_window_start, baseline_window_end, current_window_start, current_window_end,
+            baseline_occurrences, current_occurrences, model_id)
+         select x.term, x.original_context, x.new_context, x.shift_score, x.noise_floor, x.excess_score,
+                x.detection_date, x.baseline_window_start, x.baseline_window_end,
+                x.current_window_start, x.current_window_end,
+                x.baseline_occurrences, x.current_occurrences, x.model_id
+         from jsonb_to_recordset($1::jsonb) as x(
+           term text, original_context text, new_context text, shift_score double precision,
+           noise_floor double precision, excess_score double precision, detection_date date,
+           baseline_window_start date, baseline_window_end date,
+           current_window_start date, current_window_end date,
+           baseline_occurrences integer, current_occurrences integer, model_id uuid)
+         on conflict (term, detection_date) do update
+           set original_context = excluded.original_context, new_context = excluded.new_context,
+               shift_score = excluded.shift_score, noise_floor = excluded.noise_floor,
+               excess_score = excluded.excess_score,
+               baseline_occurrences = excluded.baseline_occurrences,
+               current_occurrences = excluded.current_occurrences, model_id = excluded.model_id`,
+        [JSON.stringify(shiftRows)],
+      );
+    });
 
     await Promise.all([
       storeVectors(context, response.vectors.baseline, baselineStart, embeddingModel.model_name,
@@ -423,16 +428,11 @@ async function recordLexiconEvolution(
   }>,
   detectionDate: string,
 ): Promise<void> {
-  const { data: lexiconRows, error } = await context.db
-    .from("grassroot_lexicon_master")
-    .select("lexicon_id, term")
-    .in("term", flagged.map((f) => f.term));
-
-  if (error) {
-    context.log(`[drift] lexicon lookup failed: ${error.message}`);
-    return;
-  }
-  if (!lexiconRows || lexiconRows.length === 0) return;
+  const lexiconRows = await context.db.query<{ lexicon_id: string; term: string }>(
+    "select lexicon_id, term from grassroot_lexicon_master where term = any($1::text[])",
+    [flagged.map((f) => f.term)],
+  );
+  if (lexiconRows.length === 0) return;
 
   const byTerm = new Map(lexiconRows.map((row) => [row.term, row.lexicon_id]));
 
@@ -450,11 +450,26 @@ async function recordLexiconEvolution(
 
   if (evolutionRows.length === 0) return;
 
-  const { error: writeError } = await context.db
-    .from("lexicon_evolution_history")
-    .upsert(evolutionRows, { onConflict: "lexicon_id,detection_date" });
-
-  if (writeError) context.log(`[drift] lexicon evolution write failed: ${writeError.message}`);
+  await context.db
+    .query(
+      `insert into lexicon_evolution_history
+         (lexicon_id, previous_meaning, current_meaning, semantic_shift_score, detection_date,
+          previous_collocates, current_collocates)
+       select x.lexicon_id, x.previous_meaning, x.current_meaning, x.semantic_shift_score, x.detection_date,
+              x.previous_collocates, x.current_collocates
+       from jsonb_to_recordset($1::jsonb) as x(
+         lexicon_id uuid, previous_meaning text, current_meaning text, semantic_shift_score double precision,
+         detection_date date, previous_collocates text[], current_collocates text[])
+       on conflict (lexicon_id, detection_date) do update
+         set previous_meaning = excluded.previous_meaning, current_meaning = excluded.current_meaning,
+             semantic_shift_score = excluded.semantic_shift_score,
+             previous_collocates = excluded.previous_collocates,
+             current_collocates = excluded.current_collocates`,
+      [JSON.stringify(evolutionRows)],
+    )
+    .catch((error: unknown) =>
+      context.log(`[drift] lexicon evolution write failed: ${error instanceof Error ? error.message : error}`),
+    );
 }
 
 async function raiseDriftAlerts(
@@ -477,7 +492,8 @@ async function raiseDriftAlerts(
 
   if (alertable.length === 0) return;
 
-  const { error } = await context.db.from("real_time_alert").insert(
+  await raiseAlerts(
+    context,
     alertable.map((f) => ({
       trigger_type: "semantic_drift" as const,
       title: `"${f.term}" is being used differently`,
@@ -491,6 +507,4 @@ async function raiseDriftAlerts(
       metric_value: f.excess,
     })),
   );
-
-  if (error) context.log(`[drift] alert write failed: ${error.message}`);
 }

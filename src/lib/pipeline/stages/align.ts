@@ -38,7 +38,7 @@ import { ngrams, tokenStrings } from "@/lib/nlp/tokenize";
 import { stopwordsFor } from "@/lib/nlp/stopwords";
 import { isAdmissiblePhrase, suppressPhraseComponents } from "@/lib/nlp/phrases";
 import { describeContrast, profileRegister, vocabularyOverlap } from "@/lib/nlp/register";
-import type { AuthorType } from "@/lib/supabase/types";
+import type { AuthorType } from "@/lib/db/types";
 import {
   type PipelineContext,
   type StageResult,
@@ -47,6 +47,7 @@ import {
   windowEnd,
   windowStart,
 } from "../context";
+import { insertRows } from "@/lib/db";
 
 /** A topic needs this many documents from each register to be comparable. */
 const MIN_DOCUMENTS_PER_REGISTER = 8;
@@ -106,79 +107,61 @@ export async function alignStage(
 
     const stopwords = stopwordsFor("register-comparison");
     const buckets = new Map<string, TopicBucket>();
-    const pageSize = 1000;
+    const documents = await context.db.query<{
+      content_text: string;
+      author_type: AuthorType;
+      topic_id: string | null;
+      topic_name: string | null;
+    }>(
+      `select w.content_text, w.author_type, w.topic_id, t.topic_name
+       from (select d.content_id, d.content_text, d.author_type,
+                    (select n.topic_id from nlp_processing_result n
+                     where n.content_id = d.content_id order by n.processing_date desc limit 1) as topic_id
+             from digital_content_master d
+             where d.publish_date >= $1 and d.publish_date < $2
+               and d.processed_at is not null and d.language = $3
+               and d.author_type in ('state', 'grassroots')) w
+       left join topic_master t on t.topic_id = w.topic_id
+       order by w.content_id`,
+      [start.toISOString(), end.toISOString(), ANALYSIS_LANGUAGE],
+    );
 
-    for (let offset = 0; ; offset += pageSize) {
-      const { data, error } = await context.db
-        .from("digital_content_master")
-        .select(
-          "content_text, author_type, nlp_processing_result(topic_id, topic_master(topic_name))",
-        )
-        .gte("publish_date", start.toISOString())
-        .lt("publish_date", end.toISOString())
-        // English only: see ANALYSIS_LANGUAGE.
-        .eq("language", ANALYSIS_LANGUAGE)
-        .not("processed_at", "is", null)
-        .in("author_type", ["state", "grassroots"])
-        // A total order, or OFFSET paging can skip and repeat rows.
-        .order("content_id", { ascending: true })
-        .range(offset, offset + pageSize - 1);
+    for (const row of documents) {
+      const topicId = row.topic_id;
+      if (!topicId) continue; // not yet assigned a topic
+      const topicName = row.topic_name;
 
-      if (error) throw new Error(`could not load window: ${error.message}`);
-      if (!data || data.length === 0) break;
+      const bucket =
+        buckets.get(topicId) ??
+        {
+          topicId,
+          topicName: topicName ?? "(unnamed topic)",
+          stateCounts: new Map<string, number>(),
+          grassrootsCounts: new Map<string, number>(),
+          stateDocuments: 0,
+          grassrootsDocuments: 0,
+          stateText: [],
+          grassrootsText: [],
+        };
 
-      for (const row of data) {
-        const result = (
-          row as unknown as {
-            nlp_processing_result: Array<{
-              topic_id: string | null;
-              topic_master: { topic_name: string } | Array<{ topic_name: string }> | null;
-            }>;
-          }
-        ).nlp_processing_result?.[0];
-
-        const topicId = result?.topic_id;
-        if (!topicId) continue; // not yet assigned a topic
-
-        const topicMaster = result.topic_master;
-        const topicName = Array.isArray(topicMaster)
-          ? topicMaster[0]?.topic_name
-          : topicMaster?.topic_name;
-
-        const bucket =
-          buckets.get(topicId) ??
-          {
-            topicId,
-            topicName: topicName ?? "(unnamed topic)",
-            stateCounts: new Map<string, number>(),
-            grassrootsCounts: new Map<string, number>(),
-            stateDocuments: 0,
-            grassrootsDocuments: 0,
-            stateText: [],
-            grassrootsText: [],
-          };
-
-        const register = row.author_type as AuthorType;
-        if (register === "state") {
-          bucket.stateDocuments++;
-          bucket.stateText.push(row.content_text);
-        } else {
-          bucket.grassrootsDocuments++;
-          bucket.grassrootsText.push(row.content_text);
-        }
-
-        const target = register === "state" ? bucket.stateCounts : bucket.grassrootsCounts;
-        const unigrams = tokenStrings(row.content_text, { extraStopwords: stopwords });
-        const bigrams = ngrams(unigrams, 2).filter(isAdmissiblePhrase);
-
-        for (const term of [...unigrams, ...bigrams]) {
-          target.set(term, (target.get(term) ?? 0) + 1);
-        }
-
-        buckets.set(topicId, bucket);
+      const register = row.author_type as AuthorType;
+      if (register === "state") {
+        bucket.stateDocuments++;
+        bucket.stateText.push(row.content_text);
+      } else {
+        bucket.grassrootsDocuments++;
+        bucket.grassrootsText.push(row.content_text);
       }
 
-      if (data.length < pageSize) break;
+      const target = register === "state" ? bucket.stateCounts : bucket.grassrootsCounts;
+      const unigrams = tokenStrings(row.content_text, { extraStopwords: stopwords });
+      const bigrams = ngrams(unigrams, 2).filter(isAdmissiblePhrase);
+
+      for (const term of [...unigrams, ...bigrams]) {
+        target.set(term, (target.get(term) ?? 0) + 1);
+      }
+
+      buckets.set(topicId, bucket);
     }
 
     if (buckets.size === 0) {
@@ -328,26 +311,12 @@ export async function alignStage(
 
     // Replace this window's rows wholesale: they are a snapshot, and a stale
     // term sitting beside a fresh one would be indistinguishable.
-    await context.db
-      .from("topic_register_vocabulary")
-      .delete()
-      .eq("window_start", toDateString(start));
-    await context.db
-      .from("topic_register_contrast")
-      .delete()
-      .eq("window_start", toDateString(start));
-
-    const { error } = await context.db.from("topic_register_vocabulary").insert(rows);
-    if (error) throw new Error(`register vocabulary write failed: ${error.message}`);
-
-    if (contrastRows.length > 0) {
-      const { error: contrastError } = await context.db
-        .from("topic_register_contrast")
-        .insert(contrastRows);
-      if (contrastError) {
-        throw new Error(`register contrast write failed: ${contrastError.message}`);
-      }
-    }
+    await context.db.transaction(async (tx) => {
+      await tx.query("delete from topic_register_vocabulary where window_start = $1::date", [toDateString(start)]);
+      await tx.query("delete from topic_register_contrast where window_start = $1::date", [toDateString(start)]);
+      await insertRows(tx, "topic_register_vocabulary", rows);
+      await insertRows(tx, "topic_register_contrast", contrastRows);
+    });
 
     return {
       processed: rows.length,

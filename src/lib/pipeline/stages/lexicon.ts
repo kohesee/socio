@@ -35,13 +35,12 @@
  * times" is not a crossing.
  */
 
-import { ANALYSIS_LANGUAGE } from "@/lib/collectors/text";
 import { documentLogOdds } from "@/lib/nlp/metrics";
 import { ngrams, tokenStrings } from "@/lib/nlp/tokenize";
 import { EXCLUDED_FROM_LEXICON, stopwordsFor } from "@/lib/nlp/stopwords";
 import { isAdmissiblePhrase, suppressPhraseComponents } from "@/lib/nlp/phrases";
 import { nounTerms } from "@/lib/pipeline/python";
-import type { AuthorType } from "@/lib/supabase/types";
+import type { AuthorType } from "@/lib/db/types";
 import {
   type PipelineContext,
   type StageResult,
@@ -50,6 +49,8 @@ import {
   windowEnd,
   windowStart,
 } from "../context";
+import { raiseAlerts } from "../alerts";
+import { loadWindow } from "../windows";
 
 /** A term must appear in at least this many public documents this window. */
 const MIN_DOCUMENTS = 5;
@@ -122,7 +123,6 @@ async function loadSpans(
   end: Date,
 ): Promise<Spans> {
   const stopwords = stopwordsFor("register-comparison");
-  const pageSize = 1000;
   const spans: Spans = {
     current: { state: empty(), grassroots: empty() },
     lookback: { state: empty(), grassroots: empty() },
@@ -130,46 +130,30 @@ async function loadSpans(
     earliestLookback: null,
   };
 
-  for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await context.db
-      .from("digital_content_master")
-      .select("content_id, content_text, author_type, publish_date")
-      .gte("publish_date", lookbackStart.toISOString())
-      .lt("publish_date", end.toISOString())
-      // English only: see ANALYSIS_LANGUAGE.
-      .eq("language", ANALYSIS_LANGUAGE)
-      .not("processed_at", "is", null)
-      .in("author_type", ["state", "grassroots"])
-      // A total order, or OFFSET paging can skip and repeat rows.
-      .order("content_id", { ascending: true })
-      .range(offset, offset + pageSize - 1);
+  const documents = await loadWindow(context.db, lookbackStart, end, {
+    registers: ["state", "grassroots"],
+  });
 
-    if (error) throw new Error(`could not load register counts: ${error.message}`);
-    if (!data || data.length === 0) break;
-
-    for (const row of data) {
-      const register = row.author_type as Extract<AuthorType, "state" | "grassroots">;
-      const published = new Date(row.publish_date);
-      const inCurrent = published >= start;
-      const target = (inCurrent ? spans.current : spans.lookback)[register];
-      target.documents++;
-      if (inCurrent && register === "grassroots") spans.publicTexts.push(row.content_text);
-      if (!inCurrent && (!spans.earliestLookback || published < spans.earliestLookback)) {
-        spans.earliestLookback = published;
-      }
-
-      const unigrams = tokenStrings(row.content_text, { extraStopwords: stopwords });
-      // Bigrams matter — many coinages are two words — but only the ones that
-      // look like noun phrases. See nlp/phrases.ts.
-      const bigrams = ngrams(unigrams, 2).filter(isAdmissiblePhrase);
-
-      for (const term of new Set([...unigrams, ...bigrams])) {
-        if (EXCLUDED_FROM_LEXICON.has(term)) continue;
-        target.df.set(term, (target.df.get(term) ?? 0) + 1);
-      }
+  for (const row of documents) {
+    const register = row.author_type as Extract<AuthorType, "state" | "grassroots">;
+    const published = new Date(row.publish_date);
+    const inCurrent = published >= start;
+    const target = (inCurrent ? spans.current : spans.lookback)[register];
+    target.documents++;
+    if (inCurrent && register === "grassroots") spans.publicTexts.push(row.content_text);
+    if (!inCurrent && (!spans.earliestLookback || published < spans.earliestLookback)) {
+      spans.earliestLookback = published;
     }
 
-    if (data.length < pageSize) break;
+    const unigrams = tokenStrings(row.content_text, { extraStopwords: stopwords });
+    // Bigrams matter — many coinages are two words — but only the ones that
+    // look like noun phrases. See nlp/phrases.ts.
+    const bigrams = ngrams(unigrams, 2).filter(isAdmissiblePhrase);
+
+    for (const term of new Set([...unigrams, ...bigrams])) {
+      if (EXCLUDED_FROM_LEXICON.has(term)) continue;
+      target.df.set(term, (target.df.get(term) ?? 0) + 1);
+    }
   }
 
   return spans;
@@ -279,14 +263,19 @@ export async function lexiconStage(
       };
     }
 
-    const { data: existing, error: readError } = await context.db
-      .from("grassroot_lexicon_master")
-      .select("lexicon_id, term, occurrence_count, first_detected_date, adopted_by_state_on")
-      .in("term", grassrootsTerms.map((t) => t.term));
+    const existing = await context.db.query<{
+      lexicon_id: string;
+      term: string;
+      occurrence_count: number;
+      first_detected_date: string;
+      adopted_by_state_on: string | null;
+    }>(
+      `select lexicon_id, term, occurrence_count, first_detected_date, adopted_by_state_on
+       from grassroot_lexicon_master where term = any($1::text[])`,
+      [grassrootsTerms.map((t) => t.term)],
+    );
 
-    if (readError) throw new Error(`lexicon read failed: ${readError.message}`);
-
-    const existingByTerm = new Map((existing ?? []).map((row) => [row.term, row]));
+    const existingByTerm = new Map(existing.map((row) => [row.term, row]));
 
     // Where each term is actually used (feature F06, and the specification's
     // "regional lexicon mapping" KPI). A term is only attributed when one region
@@ -315,11 +304,21 @@ export async function lexiconStage(
       };
     });
 
-    const { error: writeError } = await context.db
-      .from("grassroot_lexicon_master")
-      .upsert(rows, { onConflict: "term,language,region" });
-
-    if (writeError) throw new Error(`lexicon write failed: ${writeError.message}`);
+    await context.db.query(
+      `insert into grassroot_lexicon_master
+         (term, language, region, first_detected_date, last_seen_date, popularity_score,
+          occurrence_count, adopted_by_state_on)
+       select x.term, x.language, x.region, x.first_detected_date, x.last_seen_date,
+              x.popularity_score, x.occurrence_count, x.adopted_by_state_on
+       from jsonb_to_recordset($1::jsonb) as x(
+         term text, language text, region text, first_detected_date date, last_seen_date date,
+         popularity_score double precision, occurrence_count integer, adopted_by_state_on date)
+       on conflict (term, language, region) do update
+         set last_seen_date = excluded.last_seen_date,
+             popularity_score = excluded.popularity_score,
+             occurrence_count = excluded.occurrence_count`,
+      [JSON.stringify(rows)],
+    );
 
     await raiseEmergenceAlerts(context, grassrootsTerms, existingByTerm);
 
@@ -397,23 +396,11 @@ async function detectStateAdoption(
 
   if (taken.length === 0) return 0;
 
-  const candidates: Array<{ lexicon_id: string; term: string; first_detected_date: string }> = [];
-  // Chunked: a newly used official term list can run to hundreds, and an
-  // `in` filter that long overflows the request URL.
-  for (let i = 0; i < taken.length; i += 200) {
-    const { data, error } = await context.db
-      .from("grassroot_lexicon_master")
-      .select("lexicon_id, term, first_detected_date")
-      .is("adopted_by_state_on", null)
-      .lt("first_detected_date", windowDate)
-      .in("term", taken.slice(i, i + 200));
-
-    if (error) {
-      context.log(`[lexicon] adoption lookup failed: ${error.message}`);
-      return 0;
-    }
-    candidates.push(...(data ?? []));
-  }
+  const candidates = await context.db.query<{ lexicon_id: string; term: string; first_detected_date: string }>(
+    `select lexicon_id, term, first_detected_date from grassroot_lexicon_master
+     where adopted_by_state_on is null and first_detected_date < $1::date and term = any($2::text[])`,
+    [windowDate, taken],
+  );
 
   if (candidates.length === 0) return 0;
 
@@ -426,15 +413,10 @@ async function detectStateAdoption(
   const crossed = candidates.filter((c) => (officialBefore.get(c.term) ?? 0) === 0);
   if (crossed.length === 0) return 0;
 
-  const { error: updateError } = await context.db
-    .from("grassroot_lexicon_master")
-    .update({ adopted_by_state_on: windowDate })
-    .in("lexicon_id", crossed.map((c) => c.lexicon_id));
-
-  if (updateError) {
-    context.log(`[lexicon] adoption update failed: ${updateError.message}`);
-    return 0;
-  }
+  await context.db.query(
+    "update grassroot_lexicon_master set adopted_by_state_on = $2::date where lexicon_id = any($1::uuid[])",
+    [crossed.map((c) => c.lexicon_id), windowDate],
+  );
 
   const alerts = crossed.slice(0, 20).map((candidate) => ({
     trigger_type: "narrative_divergence" as const,
@@ -447,8 +429,7 @@ async function detectStateAdoption(
     subject_term: candidate.term,
   }));
 
-  const { error: alertError } = await context.db.from("real_time_alert").insert(alerts);
-  if (alertError) context.log(`[lexicon] adoption alert failed: ${alertError.message}`);
+  await raiseAlerts(context, alerts);
 
   return crossed.length;
 }
@@ -463,27 +444,10 @@ async function stateDocumentFrequency(
   const wanted = new Set(terms);
   const stopwords = stopwordsFor("register-comparison");
   const out = new Map<string, number>();
-  const pageSize = 1000;
-
-  for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await context.db
-      .from("digital_content_master")
-      .select("content_id, content_text")
-      .gte("publish_date", start.toISOString())
-      .lt("publish_date", end.toISOString())
-      .eq("language", ANALYSIS_LANGUAGE)
-      .eq("author_type", "state")
-      .order("content_id", { ascending: true })
-      .range(offset, offset + pageSize - 1);
-    if (error) throw new Error(`could not load official history: ${error.message}`);
-    if (!data || data.length === 0) break;
-
-    for (const row of data) {
-      const unigrams = tokenStrings(row.content_text, { extraStopwords: stopwords });
-      const present = new Set([...unigrams, ...ngrams(unigrams, 2)].filter((t) => wanted.has(t)));
-      for (const term of present) out.set(term, (out.get(term) ?? 0) + 1);
-    }
-    if (data.length < pageSize) break;
+  for (const row of await loadWindow(context.db, start, end, { registers: ["state"] })) {
+    const unigrams = tokenStrings(row.content_text, { extraStopwords: stopwords });
+    const present = new Set([...unigrams, ...ngrams(unigrams, 2)].filter((t) => wanted.has(t)));
+    for (const term of present) out.set(term, (out.get(term) ?? 0) + 1);
   }
   return out;
 }
@@ -500,7 +464,8 @@ async function raiseEmergenceAlerts(
 
   if (emerging.length === 0) return;
 
-  const { error } = await context.db.from("real_time_alert").insert(
+  await raiseAlerts(
+    context,
     emerging.map((t) => ({
       trigger_type: "emerging_terminology" as const,
       title: `Rising in public discourse: "${t.term}"`,
@@ -513,8 +478,6 @@ async function raiseEmergenceAlerts(
       metric_value: t.riseZ,
     })),
   );
-
-  if (error) context.log(`[lexicon] emergence alert failed: ${error.message}`);
 }
 
 /**
@@ -538,13 +501,14 @@ async function mapTermRegions(
   const end = toDateString(windowEnd);
 
   for (const term of terms) {
-    const { data, error } = await context.db.rpc("term_region_distribution", {
-      candidate: term,
-      window_start: start,
-      window_end: end,
-    });
+    const data = await context.db
+      .query<{ region: string; occurrences: number }>(
+        "select * from term_region_distribution($1, $2::date, $3::date)",
+        [term, start, end],
+      )
+      .catch(() => null);
 
-    if (error || !data || data.length === 0) continue;
+    if (!data || data.length === 0) continue;
 
     const rows = data as Array<{ region: string; occurrences: number }>;
     const total = rows.reduce((sum, r) => sum + Number(r.occurrences), 0);

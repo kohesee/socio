@@ -30,7 +30,7 @@ import {
   getTopicEvolution,
 } from "@/lib/queries";
 import { isSimulationMode } from "@/lib/auth";
-import type { DashboardKpi } from "@/lib/supabase/types";
+import type { DashboardKpi } from "@/lib/db/types";
 import { PageExplainer } from "@/components/ui/Explainer";
 
 export const metadata = { title: "Dashboard" };

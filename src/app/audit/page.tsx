@@ -12,10 +12,9 @@
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { createClient } from "@/lib/supabase/server";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, researcherDb } from "@/lib/auth";
 import { PageExplainer } from "@/components/ui/Explainer";
-import type { AiModel, Researcher } from "@/lib/supabase/types";
+import type { AiModel, Researcher } from "@/lib/db/types";
 
 export const metadata = { title: "Research Audit" };
 export const dynamic = "force-dynamic";
@@ -30,74 +29,56 @@ interface AuditEntry {
 }
 
 export default async function AuditPage() {
-  const supabase = await createClient();
+  const database = await researcherDb();
+  const read = async <T,>(sql: string): Promise<T[]> =>
+    database ? database.query<T>(sql).catch(() => [] as T[]) : [];
 
   // Confirmed against rejected, over the shifts anyone actually adjudicated.
-  const { data: reviewCounts } = await supabase
-    .from("semantic_shift_analysis")
-    .select("review_outcome")
-    .not("review_outcome", "is", null);
+  const reviewCounts = await read<{ review_outcome: string }>(
+    "select review_outcome from semantic_shift_analysis where review_outcome is not null",
+  );
 
-  const confirmed = (reviewCounts ?? []).filter((r) => r.review_outcome === "confirmed").length;
-  const reviewed = (reviewCounts ?? []).length;
+  const confirmed = reviewCounts.filter((r) => r.review_outcome === "confirmed").length;
+  const reviewed = reviewCounts.length;
   const user = await getCurrentUser();
 
-  const [modelsResult, researchersResult, auditResult, validatedResult, runsResult] =
-    await Promise.all([
-      supabase.from("ai_model_master").select("*").order("model_type", { ascending: true }),
-      supabase.from("researcher_master").select("*").order("name", { ascending: true }),
-      supabase
-        .from("research_audit_log")
-        .select("*")
-        .order("occurred_at", { ascending: false })
-        .limit(50),
-      supabase
-        .from("semantic_shift_analysis")
-        .select("shift_id, term, shift_score, detection_date, validated_at, researcher_master(name)")
-        .not("validated_at", "is", null)
-        .order("validated_at", { ascending: false })
-        .limit(25),
-      supabase
-        .from("hypothesis_run")
-        .select("*, research_hypothesis(statement, metric_a, metric_b, lag_days)")
-        .order("ran_at", { ascending: false })
-        .limit(25),
-    ]);
-
-  const models = (modelsResult.data ?? []) as AiModel[];
-  const researchers = (researchersResult.data ?? []) as Researcher[];
-  const audit = (auditResult.data ?? []) as AuditEntry[];
-  // PostgREST returns embedded relations as arrays even for to-one
-  // relationships, so these are read as arrays and flattened rather than being
-  // asserted into the object shape the FK implies.
-  const validated = ((validatedResult.data ?? []) as unknown as Array<{
-    shift_id: string;
-    term: string;
-    shift_score: number;
-    detection_date: string;
-    validated_at: string;
-    researcher_master: Array<{ name: string }> | { name: string } | null;
-  }>).map((row) => ({
-    ...row,
-    validatedByName: firstOf(row.researcher_master)?.name ?? null,
-  }));
-
-  const runs = ((runsResult.data ?? []) as unknown as Array<{
-    run_id: string;
-    correlation: number;
-    p_value: number | null;
-    sample_size: number;
-    window_start: string;
-    window_end: string;
-    ran_at: string;
-    research_hypothesis:
-      | Array<{ statement: string; metric_a: string; metric_b: string; lag_days: number }>
-      | { statement: string; metric_a: string; metric_b: string; lag_days: number }
-      | null;
-  }>).map((row) => ({
-    ...row,
-    statement: firstOf(row.research_hypothesis)?.statement ?? null,
-  }));
+  const [models, researchers, audit, validated, runs] = await Promise.all([
+    read<AiModel>("select * from ai_model_master order by model_type"),
+    read<Researcher>("select * from researcher_master order by name"),
+    read<AuditEntry>("select * from research_audit_log order by occurred_at desc limit 50"),
+    read<{
+      shift_id: string;
+      term: string;
+      shift_score: number;
+      detection_date: string;
+      validated_at: string;
+      validatedByName: string | null;
+    }>(
+      `select s.shift_id, s.term, s.shift_score, s.detection_date, s.validated_at,
+              r.name as "validatedByName"
+       from semantic_shift_analysis s
+       left join researcher_master r on r.researcher_id = s.validated_by
+       where s.validated_at is not null
+       order by s.validated_at desc
+       limit 25`,
+    ),
+    read<{
+      run_id: string;
+      correlation: number;
+      p_value: number | null;
+      sample_size: number;
+      window_start: string;
+      window_end: string;
+      ran_at: string;
+      statement: string | null;
+    }>(
+      `select r.*, h.statement
+       from hypothesis_run r
+       left join research_hypothesis h on h.hypothesis_id = r.hypothesis_id
+       order by r.ran_at desc
+       limit 25`,
+    ),
+  ]);
 
   const researcherNames = new Map(researchers.map((r) => [r.researcher_id, r.name]));
 
@@ -378,10 +359,4 @@ export default async function AuditPage() {
       </div>
     </div>
   );
-}
-
-/** PostgREST embeds to-one relations as arrays; normalise to the single row. */
-function firstOf<T>(value: T[] | T | null | undefined): T | null {
-  if (value == null) return null;
-  return Array.isArray(value) ? (value[0] ?? null) : value;
 }

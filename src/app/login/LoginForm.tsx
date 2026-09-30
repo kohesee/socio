@@ -2,7 +2,7 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { type FormEvent, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { signIn } from "@/app/auth-actions";
 
 export function LoginForm() {
   const router = useRouter();
@@ -20,30 +20,18 @@ export function LoginForm() {
     setError(null);
 
     try {
-      const supabase = createClient();
-      const { error: signInError } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password,
-      });
-
-      if (signInError) {
-        // Deliberately not distinguishing "no such account" from "wrong
-        // password": telling an anonymous visitor which emails are registered
-        // researchers is an enumeration oracle we have no reason to provide.
-        setError("Those credentials were not accepted.");
+      const result = await signIn(email, password, next);
+      if (!result.ok) {
+        setError(result.message);
         return;
       }
 
-      // Full reload rather than a client transition, so the middleware sees the
-      // new session cookie and the server components re-render with it.
-      router.push(next);
+      // Refreshed after the push, so the proxy sees the new session cookie and
+      // the server components re-render with it.
+      router.push(result.redirectTo ?? "/");
       router.refresh();
-    } catch (caught) {
-      setError(
-        caught instanceof Error && caught.message.includes("configuration")
-          ? "Supabase is not configured. See .env.example."
-          : "Could not reach the authentication service.",
-      );
+    } catch {
+      setError("Could not reach the server. Is the database running?");
     } finally {
       setPending(false);
     }

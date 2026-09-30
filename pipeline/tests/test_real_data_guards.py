@@ -14,8 +14,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from pipeline import drift, dtm  # noqa: E402
-from pipeline.vectorise import register_weights, shared_vocabulary, vectorise  # noqa: E402
+from pipeline import drift, topics  # noqa: E402
 
 
 def noisy_window(rng: np.random.Generator, vocabulary: list[str], n: int) -> list[list[str]]:
@@ -72,29 +71,19 @@ def test_noise_control_still_finds_a_real_shift() -> None:
     assert controls["gateway"].consistent
 
 
-def test_shared_vocabulary_excludes_one_sided_terms() -> None:
-    """A term in most official documents and a few public ones is not shared.
-
-    "shri" cleared the old bar (three documents on each side) on every real
-    week and anchored a topic that absorbed 168 of 198 official documents.
-    """
-    state = ["shri minister water scheme"] * 40
-    public = ["water tank empty again"] * 37 + ["shri minister water"] * 3
-    terms = shared_vocabulary(state + public, ["state"] * 40 + ["grassroots"] * 40)
-    assert "water" in terms
-    assert "shri" not in terms and "minister" not in terms, terms
+def test_numbers_do_not_label_topics() -> None:
+    """PIB prints the year on every release; it must not become a topic's name."""
+    docs = ["released on 2026 water scheme", "water scheme 2026 launched"] * 5 + ["exam results out"] * 10
+    labels = np.array([0] * 10 + [1] * 10)
+    named, _ = topics.label_topics(docs, ["state", "grassroots"] * 10, labels, 2, stop_words=set())
+    assert "2026" not in {t["term"] for t in named[0]}, "a year became a topic label"
 
 
-def test_numbers_are_not_features() -> None:
-    docs = ["released on 2026 water scheme", "water scheme 2026 launched"] * 5
-    v = vectorise(docs, ["state", "grassroots"] * 5)
-    assert "2026" not in v.terms, "a year became a topic feature"
-
-
-def test_register_weights_equalise_the_registers() -> None:
-    registers = ["grassroots"] * 60 + ["state"] * 10
-    w = register_weights(registers)
-    assert abs((w[:60] ** 2).sum() - (w[60:] ** 2).sum()) < 1e-9
+def test_register_mass_equalises_the_registers() -> None:
+    """k-means weights enter the objective linearly, so the sums must match."""
+    registers = np.array(["grassroots"] * 600 + ["state"] * 150)
+    w = topics.register_mass(registers)
+    assert abs(w[:600].sum() - w[600:].sum()) < 1e-9
 
 
 def test_windows_of_different_rank_align() -> None:
@@ -106,15 +95,6 @@ def test_windows_of_different_rank_align() -> None:
     b = drift.embed_window(large, dimensions=64, min_frequency=5)
     assert a.vectors.shape[1] == b.vectors.shape[1] == 64
     assert drift.measure(a, drift.align(a, b), min_occurrences=5)
-
-
-def test_a_document_with_no_topic_weight_has_no_topic() -> None:
-    """argmax of a zero row is 0; that used to pad the first topic."""
-    model = dtm.TopicModel(h=np.ones((2, 3)), w=np.array([[0.0, 0.0], [0.1, 0.9]]),
-                           terms=["a", "b", "c"], error=0, objective=0, n_iter=1)
-    assigned = dtm.assign(model)
-    assert assigned[0]["topicIndex"] == -1
-    assert assigned[1]["topicIndex"] == 1
 
 
 if __name__ == "__main__":

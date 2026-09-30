@@ -25,10 +25,9 @@ from pathlib import Path
 
 import numpy as np
 
-from . import drift, dtm
-from scipy.sparse import csr_matrix
+from . import drift, topics
 
-from .vectorise import register_weights, vectorise
+from .convergence import doc_log_odds
 
 REGISTER_BY_PREFIX = {
     "pib": "state", "reddit": "grassroots", "the-hindu": "press",
@@ -93,15 +92,6 @@ def log_odds(a: Counter, b: Counter, prior_strength=0.5):
     return sorted(out, key=lambda r: -r[1])
 
 
-def doc_log_odds(df_a: int, n_a: int, df_b: int, n_b: int, alpha: float = 0.5) -> float:
-    """z of the log odds ratio of two document proportions (Haldane-smoothed)."""
-    if n_a == 0 or n_b == 0:
-        return 0.0
-    a, b = df_a + alpha, n_a - df_a + alpha
-    c, d = df_b + alpha, n_b - df_b + alpha
-    return float(np.log((a / b) / (c / d)) / np.sqrt(1 / a + 1 / b + 1 / c + 1 / d))
-
-
 def section(title):
     print(f"\n{'═' * 78}\n{title}\n{'═' * 78}")
 
@@ -147,23 +137,20 @@ def main() -> int:
 
     if "topics" not in skip:
         section(f"Topics · window {current_start:%Y-%m-%d}")
-        v = vectorise([d["text"] for d in current], [d["register"] for d in current], stop_words=sorted(stop))
-        print(f"  shared vocabulary {v.shared_vocabulary} · restricted {v.register_restricted} · "
-              f"matrix {v.matrix.shape}")
-        weights = register_weights([d["register"] for d in current])
-        model = dtm.fit(csr_matrix(v.matrix.multiply(weights[:, None])), v.terms, args.topics)
-        model.w = model.w / weights[:, None]
-        described = dtm.describe(model)
-        assigned = dtm.assign(model)
-        per_topic = [Counter() for _ in described]
-        for d, a in zip(current, assigned):
-            if a["topicIndex"] >= 0:
-                per_topic[a["topicIndex"]][d["register"]] += 1
-        for topic, counts in zip(described, per_topic):
-            terms = ", ".join(t["term"] for t in topic["topTerms"][:8])
-            print(f"  [{counts['state']:>4} state {counts['grassroots']:>5} public]  {terms}")
-        empty = sum(1 for d, a in zip(current, assigned) if a["confidence"] == 0)
-        print(f"  documents with no topic weight at all: {empty}/{len(current)}")
+        from .encoder import encoder
+
+        texts = [d["text"] for d in current]
+        registers = [d["register"] for d in current]
+        fitted = topics.fit(encoder().embed_documents(texts), registers, args.topics)
+        named, vocabulary = topics.label_topics(texts, registers, fitted.labels, len(fitted.centroids), stop)
+        print(f"  {len(current)} documents embedded · {vocabulary} label terms")
+        per_topic = [Counter() for _ in named]
+        for d, label in zip(current, fitted.labels):
+            if label >= 0:
+                per_topic[label][d["register"]] += 1
+        for terms, counts in zip(named, per_topic):
+            words = ", ".join(t["term"] for t in terms[:8])
+            print(f"  [{counts['state']:>4} state {counts['grassroots']:>5} public]  {words}")
 
     if "drift" not in skip:
         section(f"Drift · {baseline_start:%Y-%m-%d} → {current_start:%Y-%m-%d}")

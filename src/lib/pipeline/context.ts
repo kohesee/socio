@@ -9,9 +9,9 @@
  * indication anything was wrong.
  */
 
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Db } from "@/lib/db";
 import type { StreamBus } from "./bus";
-import type { StreamStatus } from "@/lib/supabase/types";
+import type { StreamStatus } from "@/lib/db/types";
 
 export interface PipelineConfig {
   /** Documents per batch. */
@@ -77,7 +77,7 @@ function readFloat(name: string, fallback: number): number {
 }
 
 export interface PipelineContext {
-  db: SupabaseClient;
+  db: Db;
   bus: StreamBus;
   config: PipelineConfig;
   /**
@@ -88,7 +88,7 @@ export interface PipelineContext {
    * describing a Postgres queue for some time after the pipeline had moved to
    * Kafka — a claim about the running system that nothing could contradict.
    */
-  driver?: "kafka" | "postgres";
+  driver?: "kafka";
   /** Stage-level progress reporting; defaults to console. */
   log: (message: string) => void;
 }
@@ -139,29 +139,31 @@ export async function runStage(
     // A logging failure must not mask the stage's own outcome, so this insert
     // is deliberately swallowed.
     await context.db
-      .from("stream_processing_log")
-      .insert({
-        source_id: options.sourceId ?? null,
-        stage,
-        records_processed: result.processed,
-        records_failed: result.failed,
-        processing_time: Number(elapsedSeconds.toFixed(3)),
-        status,
-        message: message?.slice(0, 1000) ?? null,
-        started_at: startedAt.toISOString(),
-        finished_at: new Date().toISOString(),
-        driver: context.driver ?? null,
-      })
-      .then(
-        () => undefined,
-        (error: unknown) => {
-          context.log(
-            `[${stage}] could not write stream log: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
-        },
-      );
+      .query(
+        `insert into stream_processing_log
+           (source_id, stage, records_processed, records_failed, processing_time,
+            status, message, started_at, finished_at, driver)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [
+          options.sourceId ?? null,
+          stage,
+          result.processed,
+          result.failed,
+          Number(elapsedSeconds.toFixed(3)),
+          status,
+          message?.slice(0, 1000) ?? null,
+          startedAt.toISOString(),
+          new Date().toISOString(),
+          context.driver ?? null,
+        ],
+      )
+      .catch((error: unknown) => {
+        context.log(
+          `[${stage}] could not write stream log: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      });
 
     context.log(
       `[${stage}] ${status} · ${result.processed} processed · ${result.failed} failed · ` +

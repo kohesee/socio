@@ -9,6 +9,10 @@
  * same vocabulary, then hands over. See pipeline/probe.py for what it reports.
  */
 
+import { config as loadEnv } from "dotenv";
+loadEnv({ path: ".env.local" });
+loadEnv({ path: ".env" });
+
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

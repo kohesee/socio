@@ -16,7 +16,7 @@
  * easiest to judge.
  */
 
-import type { TopicEvolutionRow } from "@/lib/supabase/types";
+import type { TopicEvolutionRow } from "@/lib/db/types";
 import { AxisX, ChartFrame, DEFAULT_MARGIN, GridY, linearScale, niceDomain, ticksFor } from "./primitives";
 
 /**

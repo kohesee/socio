@@ -197,5 +197,29 @@ comment on function public.complete_ingestion_message is
 -- document inserts to every connected browser would be a great deal of traffic
 -- in service of a number that changes by one.
 -- ----------------------------------------------------------------------------
-alter publication supabase_realtime add table public.stream_processing_log;
-alter publication supabase_realtime add table public.real_time_alert;
+--
+-- Delivered with LISTEN/NOTIFY: a trigger announces each new row on a channel,
+-- and the web application's live-console endpoint listens and forwards it to
+-- the browser as a server-sent event. The payload is the row's key only; the
+-- endpoint reads the row itself, as the requesting researcher, so RLS still
+-- decides what each subscriber may see.
+
+create or replace function public.notify_new_row()
+returns trigger
+language plpgsql
+as $$
+begin
+  -- Parenthesised: ->> does not bind tighter than ||, and unbracketed this
+  -- parsed as (text || json) ->> key, failing every insert into the table.
+  perform pg_notify(tg_argv[0], tg_argv[1] || ':' || (row_to_json(new) ->> tg_argv[1]));
+  return new;
+end;
+$$;
+
+create trigger stream_processing_log_notify
+  after insert on public.stream_processing_log
+  for each row execute function public.notify_new_row('live_stream', 'stream_id');
+
+create trigger real_time_alert_notify
+  after insert on public.real_time_alert
+  for each row execute function public.notify_new_row('live_alert', 'alert_id');

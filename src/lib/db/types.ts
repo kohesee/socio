@@ -474,3 +474,51 @@ export interface CorpusSearchRow {
   source_url: string | null;
   rank: number;
 }
+
+/** One usage type of a word in the research study (pipeline/senses.py). */
+export interface StudyUsageType {
+  label: string;
+  /** "keywords", or the LLM that named it when the keywords were ambiguous. */
+  source: string;
+  keywords: string[];
+  ambiguous: boolean;
+  /** Share of the state's / public's occurrences of the word in this type. */
+  state_share: number;
+  public_share: number;
+  examples: string[];
+  /** Which register wrote each example; absent in runs published before it was recorded. */
+  example_registers?: Array<"state" | "grassroots">;
+}
+
+export interface ConvergenceStudyRun {
+  run_id: string;
+  created_at: string;
+  label: string;
+  corpus: { documents: number; weeks: number; from: string; to: string; by_register: Record<string, number> };
+  method: { encoder: string; seed: number };
+  direction_test: { mean_asymmetry: number; p_value: number; n_terms: number; public_leads: number };
+  takeups: { events: number; gap_narrowed?: number; gap_widened?: number; mean_gap_change?: number; mean_narrowing?: number; p_value?: number } | null;
+  ablation: Record<string, number | string | null>;
+  word_count: number;
+  significant_count: number;
+}
+
+export interface ConvergenceStudyWord {
+  term: string;
+  usage_type_count: number;
+  gap_excess: number | null;
+  q_gap: number | null;
+  weeks: number;
+  weeks_significant: number;
+  state_occurrences: number;
+  public_occurrences: number;
+  appropriation: {
+    week: number;
+    state_documents: number;
+    state_share: number;
+    state_prior_share: number;
+    gap_change?: number;
+    narrowing?: number;
+  } | null;
+  usage_types: StudyUsageType[];
+}

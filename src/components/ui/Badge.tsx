@@ -7,7 +7,7 @@
  */
 
 import type { ReactNode } from "react";
-import type { AuthorType } from "@/lib/supabase/types";
+import type { AuthorType } from "@/lib/db/types";
 
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";
 

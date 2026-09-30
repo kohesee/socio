@@ -3,22 +3,23 @@
 /**
  * Pipeline activity console — the mockup's black terminal panel.
  *
- * Subscribes to Postgres changes on `stream_processing_log` through Supabase
- * Realtime, so stage completions appear as they happen rather than on refresh.
+ * Subscribes to /api/live, a server-sent event stream fed by Postgres
+ * LISTEN/NOTIFY on `stream_processing_log`, so stage completions appear as they
+ * happen rather than on refresh.
  *
- * Realtime rather than polling because the event rate is bursty: nothing for
+ * Pushed rather than polled because the event rate is bursty: nothing for
  * twenty seconds, then six stages completing within a second. Polling fast
  * enough to catch the burst would mean querying constantly through the quiet
  * stretches.
  *
- * The subscription degrades silently to the server-rendered rows if Realtime is
- * unavailable — the panel is a live view of a log that is also queryable, and a
- * connection error is not worth an error state on the dashboard.
+ * The subscription degrades silently to the server-rendered rows if the stream
+ * is unavailable — the panel is a live view of a log that is also queryable,
+ * and a connection error is not worth an error state on the dashboard.
+ * EventSource reconnects on its own after a dropped connection.
  */
 
 import { useEffect, useRef, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
-import type { LiveStreamRow, StreamStatus } from "@/lib/supabase/types";
+import type { LiveStreamRow, StreamStatus } from "@/lib/db/types";
 
 /**
  * Stage colours, from the theme.
@@ -61,36 +62,21 @@ export function LiveConsole({
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const supabase = createClient();
+    const source = new EventSource("/api/live");
 
-    const channel = supabase
-      .channel("stream-log")
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "stream_processing_log" },
-        (payload) => {
-          const row = payload.new as LiveStreamRow;
-          setRows((previous) => {
-            // Guard against a race between the server render and the first
-            // realtime event delivering the same row twice.
-            if (previous.some((r) => r.stream_id === row.stream_id)) return previous;
-            return [row, ...previous].slice(0, maxRows);
-          });
-        },
-      )
-      .subscribe((status, error) => {
-        setConnected(status === "SUBSCRIBED");
-        // Surfaced rather than swallowed. A channel that never subscribes is
-        // indistinguishable from a quiet pipeline once the indicator settles on
-        // "static", and the status is the only thing that says which.
-        if (status !== "SUBSCRIBED") {
-          console.warn(`[live console] realtime status: ${status}`, error ?? "");
-        }
+    source.onopen = () => setConnected(true);
+    source.onerror = () => setConnected(false);
+    source.onmessage = (event) => {
+      const row = JSON.parse(event.data) as LiveStreamRow;
+      setRows((previous) => {
+        // Guard against a race between the server render and the first live
+        // event delivering the same row twice.
+        if (previous.some((r) => r.stream_id === row.stream_id)) return previous;
+        return [row, ...previous].slice(0, maxRows);
       });
-
-    return () => {
-      void supabase.removeChannel(channel);
     };
+
+    return () => source.close();
   }, [maxRows]);
 
   return (

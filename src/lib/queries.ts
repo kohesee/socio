@@ -1,10 +1,10 @@
 /**
  * Read queries for the dashboard.
  *
- * All of these run through the user-scoped Supabase client, so RLS applies:
- * a request from a browser session sees exactly what that researcher is
- * permitted to see. None of them takes the service role client — that would
- * turn every page into a bypass of the policies in migration 13.
+ * All of these run as the signed-in researcher (`researcherDb()`), so RLS
+ * applies: a request from a browser session sees exactly what that researcher
+ * is permitted to see. None of them uses the owner connection — that would
+ * turn every page into a bypass of the policies in the RLS migration.
  *
  * Errors are logged and returned as empty rather than thrown. A panel that
  * cannot load should degrade to its empty state beside panels that loaded fine,
@@ -12,9 +12,11 @@
  * readings of the corpus, not one atomic view.
  */
 
-import { createClient } from "@/lib/supabase/server";
+import { researcherDb } from "@/lib/auth";
 import type {
   AnalyticsPoint,
+  ConvergenceStudyRun,
+  ConvergenceStudyWord,
   CorpusSearchRow,
   DashboardKpi,
   GrassrootLexicon,
@@ -26,21 +28,21 @@ import type {
   SemanticDriftRow,
   TopicEvolutionRow,
   SpecKpi,
-} from "@/lib/supabase/types";
+} from "@/lib/db/types";
 
-function warn(what: string, message: string): void {
-  console.warn(`[queries] ${what}: ${message}`);
+async function read<T>(what: string, sql: string, params: unknown[] = []): Promise<T[]> {
+  try {
+    const database = await researcherDb();
+    if (!database) return [];
+    return await database.query<T>(sql, params);
+  } catch (error) {
+    console.warn(`[queries] ${what}: ${error instanceof Error ? error.message : String(error)}`);
+    return [];
+  }
 }
 
 export async function getDashboardKpi(): Promise<DashboardKpi | null> {
-  const supabase = await createClient();
-  const { data, error } = await supabase.from("v_dashboard_kpi").select("*").maybeSingle();
-
-  if (error) {
-    warn("dashboard KPIs", error.message);
-    return null;
-  }
-  return (data as DashboardKpi | null) ?? null;
+  return (await read<DashboardKpi>("dashboard KPIs", "select * from v_dashboard_kpi"))[0] ?? null;
 }
 
 /**
@@ -51,73 +53,34 @@ export async function getDashboardKpi(): Promise<DashboardKpi | null> {
  * quietly diverge from the figures in the database.
  */
 export async function getSpecKpi(): Promise<SpecKpi | null> {
-  const supabase = await createClient();
-  const { data, error } = await supabase.from("v_spec_kpi").select("*").maybeSingle();
-
-  if (error) {
-    warn("specification KPIs", error.message);
-    return null;
-  }
-  return (data as SpecKpi | null) ?? null;
+  return (await read<SpecKpi>("specification KPIs", "select * from v_spec_kpi"))[0] ?? null;
 }
 
 export async function getTopicEvolution(limit = 400): Promise<TopicEvolutionRow[]> {
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("v_topic_evolution")
-    .select("*")
-    .order("time_period", { ascending: true })
-    .limit(limit);
-
-  if (error) {
-    warn("topic evolution", error.message);
-    return [];
-  }
-  return (data ?? []) as TopicEvolutionRow[];
+  return read("topic evolution", "select * from v_topic_evolution order by time_period limit $1", [limit]);
 }
 
 export async function getSemanticDrift(limit = 50): Promise<SemanticDriftRow[]> {
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("v_semantic_drift")
-    .select("*")
-    .order("detection_date", { ascending: false })
-    .order("excess_score", { ascending: false, nullsFirst: false })
-    .order("shift_score", { ascending: false })
-    .limit(limit);
-
-  if (error) {
-    warn("semantic drift", error.message);
-    return [];
-  }
-  return (data ?? []) as SemanticDriftRow[];
+  return read(
+    "semantic drift",
+    `select * from v_semantic_drift
+     order by detection_date desc, excess_score desc nulls last, shift_score desc
+     limit $1`,
+    [limit],
+  );
 }
 
 export async function getLiveStream(limit = 40): Promise<LiveStreamRow[]> {
-  const supabase = await createClient();
-  const { data, error } = await supabase.from("v_live_stream").select("*").limit(limit);
-
-  if (error) {
-    warn("live stream", error.message);
-    return [];
-  }
-  return (data ?? []) as LiveStreamRow[];
+  return read("live stream", "select * from v_live_stream limit $1", [limit]);
 }
 
 export async function getKnowledgeGraph(limit = 300): Promise<KnowledgeGraphEdgeRow[]> {
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("v_knowledge_graph_edges")
-    .select("*")
-    // Strongest evidence first, so truncation drops the weakest edges.
-    .order("evidence_count", { ascending: false })
-    .limit(limit);
-
-  if (error) {
-    warn("knowledge graph", error.message);
-    return [];
-  }
-  return (data ?? []) as KnowledgeGraphEdgeRow[];
+  // Strongest evidence first, so truncation drops the weakest edges.
+  return read(
+    "knowledge graph",
+    "select * from v_knowledge_graph_edges order by evidence_count desc limit $1",
+    [limit],
+  );
 }
 
 /**
@@ -131,48 +94,32 @@ export async function getNarrativeGap(
   options: { days?: number; minOccurrences?: number; limit?: number } = {},
 ): Promise<NarrativeGapRow[]> {
   const { days = 30, minOccurrences = 3, limit = 120 } = options;
-  const supabase = await createClient();
-
   const end = new Date();
   const start = new Date(end.getTime() - days * 86_400_000);
 
-  const { data, error } = await supabase.rpc("narrative_gap_terms", {
-    p_window_start: start.toISOString().slice(0, 10),
-    p_window_end: end.toISOString().slice(0, 10),
-    p_min_occurrences: minOccurrences,
-    p_limit: limit,
-  });
-
-  if (error) {
-    warn("narrative gap", error.message);
-    return [];
-  }
-  return (data ?? []) as NarrativeGapRow[];
+  return read(
+    "narrative gap",
+    "select * from narrative_gap_terms($1::date, $2::date, $3, $4)",
+    [start.toISOString().slice(0, 10), end.toISOString().slice(0, 10), minOccurrences, limit],
+  );
 }
 
 export async function getAnalyticsSeries(
   metricNames: string[],
   days = 30,
 ): Promise<Map<string, AnalyticsPoint[]>> {
-  const supabase = await createClient();
-
   const since = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
 
-  const { data, error } = await supabase
-    .from("digital_ethnography_analytics")
-    .select("*")
-    .in("metric_name", metricNames)
-    .is("dimension", null)
-    .gte("analysis_date", since)
-    .order("analysis_date", { ascending: true });
-
-  if (error) {
-    warn("analytics series", error.message);
-    return new Map();
-  }
+  const rows = await read<AnalyticsPoint>(
+    "analytics series",
+    `select * from digital_ethnography_analytics
+     where metric_name = any($1::text[]) and dimension is null and analysis_date >= $2::date
+     order by analysis_date`,
+    [metricNames, since],
+  );
 
   const grouped = new Map<string, AnalyticsPoint[]>();
-  for (const row of (data ?? []) as AnalyticsPoint[]) {
+  for (const row of rows) {
     const bucket = grouped.get(row.metric_name);
     if (bucket) bucket.push(row);
     else grouped.set(row.metric_name, [row]);
@@ -181,96 +128,61 @@ export async function getAnalyticsSeries(
 }
 
 export async function getAlerts(limit = 25, onlyOpen = false): Promise<RealTimeAlert[]> {
-  const supabase = await createClient();
-
-  let query = supabase
-    .from("real_time_alert")
-    .select("*")
-    .order("generated_date", { ascending: false })
-    .limit(limit);
-
-  if (onlyOpen) query = query.is("acknowledged_at", null);
-
-  const { data, error } = await query;
-
-  if (error) {
-    warn("alerts", error.message);
-    return [];
-  }
-  return (data ?? []) as RealTimeAlert[];
+  return read(
+    "alerts",
+    `select * from real_time_alert
+     where ($2::boolean is false or acknowledged_at is null)
+     order by generated_date desc
+     limit $1`,
+    [limit, onlyOpen],
+  );
 }
 
 export async function getLexicon(limit = 60): Promise<GrassrootLexicon[]> {
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("grassroot_lexicon_master")
-    .select("*")
-    .order("popularity_score", { ascending: false })
-    .limit(limit);
-
-  if (error) {
-    warn("lexicon", error.message);
-    return [];
-  }
-  return (data ?? []) as GrassrootLexicon[];
+  return read("lexicon", "select * from grassroot_lexicon_master order by popularity_score desc limit $1", [limit]);
 }
 
 /** Terms observed crossing from public discourse into official language. */
 export async function getAdoptedTerms(limit = 25): Promise<GrassrootLexicon[]> {
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("grassroot_lexicon_master")
-    .select("*")
-    .not("adopted_by_state_on", "is", null)
-    .order("adopted_by_state_on", { ascending: false })
-    .limit(limit);
-
-  if (error) {
-    warn("adopted terms", error.message);
-    return [];
-  }
-  return (data ?? []) as GrassrootLexicon[];
+  return read(
+    "adopted terms",
+    `select * from grassroot_lexicon_master
+     where adopted_by_state_on is not null
+     order by adopted_by_state_on desc
+     limit $1`,
+    [limit],
+  );
 }
 
-export async function getHypotheses(): Promise<
-  Array<ResearchHypothesis & { latest_run: { correlation: number; p_value: number | null; sample_size: number; effective_n: number | null; corrected_p_value: number | null; verdict: string | null; verdict_kind: "unsupported" | "weak" | "worth-a-look" | "insufficient" | null; ran_at: string } | null }>
-> {
-  const supabase = await createClient();
+type HypothesisRun = {
+  correlation: number;
+  p_value: number | null;
+  sample_size: number;
+  effective_n: number | null;
+  corrected_p_value: number | null;
+  verdict: string | null;
+  verdict_kind: "unsupported" | "weak" | "worth-a-look" | "insufficient" | null;
+  ran_at: string;
+};
 
-  const { data, error } = await supabase
-    .from("research_hypothesis")
-    .select(
-      "*, hypothesis_run(correlation, p_value, sample_size, effective_n, corrected_p_value, verdict, verdict_kind, ran_at)",
-    )
-    .order("created_at", { ascending: true });
-
-  if (error) {
-    warn("hypotheses", error.message);
-    return [];
-  }
-
-  return ((data ?? []) as Array<ResearchHypothesis & { hypothesis_run: Array<{ correlation: number; p_value: number | null; sample_size: number; effective_n: number | null; corrected_p_value: number | null; verdict: string | null; verdict_kind: "unsupported" | "weak" | "worth-a-look" | "insufficient" | null; ran_at: string }> }>)
-    .map((row) => {
-      const runs = [...(row.hypothesis_run ?? [])].sort((a, b) => b.ran_at.localeCompare(a.ran_at));
-      return { ...row, latest_run: runs[0] ?? null };
-    });
+export async function getHypotheses(): Promise<Array<ResearchHypothesis & { latest_run: HypothesisRun | null }>> {
+  return read(
+    "hypotheses",
+    `select h.*,
+            (select to_jsonb(r) - 'hypothesis_id' - 'run_id'
+             from hypothesis_run r
+             where r.hypothesis_id = h.hypothesis_id
+             order by r.ran_at desc
+             limit 1) as latest_run
+     from research_hypothesis h
+     order by h.created_at`,
+  );
 }
 
 export async function searchCorpus(query: string, limit = 50): Promise<CorpusSearchRow[]> {
   const trimmed = query.trim();
   if (trimmed.length === 0) return [];
-
-  const supabase = await createClient();
-  const { data, error } = await supabase.rpc("search_corpus", {
-    p_query: trimmed,
-    p_limit: limit,
-  });
-
-  if (error) {
-    warn("corpus search", error.message);
-    return [];
-  }
-  return (data ?? []) as CorpusSearchRow[];
+  return read("corpus search", "select * from search_corpus($1, $2)", [trimmed, limit]);
 }
 
 /** Sources with their configuration and most recent collection outcome. */
@@ -287,35 +199,26 @@ export async function getSources(): Promise<
     api_type: string | null;
   }>
 > {
-  const supabase = await createClient();
-
-  const { data, error } = await supabase
-    .from("data_source_master")
-    .select("*, source_configuration(api_type, last_collected_at), digital_content_master(count)")
-    .order("source_name", { ascending: true });
-
-  if (error) {
-    warn("sources", error.message);
-    return [];
-  }
-
-  return ((data ?? []) as Array<Record<string, unknown>>).map((row) => {
-    const configuration = (row.source_configuration as Array<{ api_type: string; last_collected_at: string | null }> | null)?.[0];
-    const counts = row.digital_content_master as Array<{ count: number }> | null;
-
-    return {
-      source_id: row.source_id as string,
-      source_name: row.source_name as string,
-      source_type: row.source_type as string,
-      status: row.status as string,
-      reliability_score: row.reliability_score as number,
-      region: (row.region as string | null) ?? null,
-      document_count: counts?.[0]?.count ?? 0,
-      last_collected_at: configuration?.last_collected_at ?? null,
-      api_type: configuration?.api_type ?? null,
-    };
-  });
+  return read(
+    "sources",
+    `select s.source_id, s.source_name, s.source_type, s.status, s.reliability_score, s.region,
+            (select count(*) from digital_content_master d where d.source_id = s.source_id) as document_count,
+            c.last_collected_at, c.api_type
+     from data_source_master s
+     left join source_configuration c on c.source_id = s.source_id
+     order by s.source_name`,
+  );
 }
+
+type RegisterTerm = { term: string; distinctiveness: number; occurrences: number };
+type Contrast = {
+  kind: "process-vs-experience" | "formal-vs-personal" | "similar" | "insufficient";
+  summary: string;
+  sharedTerms: number;
+  totalTerms: number;
+  stateDocuments: number;
+  grassrootsDocuments: number;
+};
 
 /**
  * Per-subject register comparison for the most recent alignment window.
@@ -332,57 +235,42 @@ export async function getRegisterComparison(limit = 12): Promise<
   Array<{
     topicId: string;
     topicName: string;
-    stateTerms: Array<{ term: string; distinctiveness: number; occurrences: number }>;
-    grassrootsTerms: Array<{ term: string; distinctiveness: number; occurrences: number }>;
-    contrast: {
-      kind: "process-vs-experience" | "formal-vs-personal" | "similar" | "insufficient";
-      summary: string;
-      sharedTerms: number;
-      totalTerms: number;
-      stateDocuments: number;
-      grassrootsDocuments: number;
-    } | null;
+    stateTerms: RegisterTerm[];
+    grassrootsTerms: RegisterTerm[];
+    contrast: Contrast | null;
   }>
 > {
-  const supabase = await createClient();
-
   // Latest window only; older ones are history and would duplicate every row.
-  const { data: latest } = await supabase
-    .from("topic_register_vocabulary")
-    .select("window_start")
-    .order("window_start", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  const vocabulary = await read<{
+    topic_id: string;
+    topic_name: string | null;
+    register: "state" | "grassroots";
+    term: string;
+    distinctiveness: number;
+    occurrences: number;
+  }>(
+    "register comparison",
+    `select v.topic_id, t.topic_name, v.register, v.term, v.distinctiveness, v.occurrences
+     from topic_register_vocabulary v
+     left join topic_master t on t.topic_id = v.topic_id
+     where v.window_start = (select max(window_start) from topic_register_vocabulary)
+     order by v.rank`,
+  );
+  if (vocabulary.length === 0) return [];
 
-  if (!latest?.window_start) return [];
+  // The vocabulary is still worth showing without the sentence, so a failure
+  // here degrades the panel rather than failing it.
+  const contrasts = await read<Record<string, unknown>>(
+    "register contrast",
+    `select * from topic_register_contrast
+     where window_start = (select max(window_start) from topic_register_vocabulary)`,
+  );
 
-  const [vocabularyResult, contrastResult] = await Promise.all([
-    supabase
-      .from("topic_register_vocabulary")
-      .select("topic_id, register, term, distinctiveness, occurrences, topic_master(topic_name)")
-      .eq("window_start", latest.window_start)
-      .order("rank", { ascending: true }),
-    supabase
-      .from("topic_register_contrast")
-      .select("*")
-      .eq("window_start", latest.window_start),
-  ]);
-
-  if (vocabularyResult.error) {
-    warn("register comparison", vocabularyResult.error.message);
-    return [];
-  }
-  if (contrastResult.error) {
-    // The vocabulary is still worth showing without the sentence, so this
-    // degrades rather than failing the panel.
-    warn("register contrast", contrastResult.error.message);
-  }
-
-  const contrastByTopic = new Map(
-    ((contrastResult.data ?? []) as Array<Record<string, unknown>>).map((row) => [
+  const contrastByTopic = new Map<string, Contrast>(
+    contrasts.map((row) => [
       row.topic_id as string,
       {
-        kind: row.contrast_kind as "process-vs-experience" | "formal-vs-personal" | "similar" | "insufficient",
+        kind: row.contrast_kind as Contrast["kind"],
         summary: row.summary as string,
         sharedTerms: row.shared_terms as number,
         totalTerms: row.total_terms as number,
@@ -394,40 +282,19 @@ export async function getRegisterComparison(limit = 12): Promise<
 
   const byTopic = new Map<
     string,
-    {
-      topicId: string;
-      topicName: string;
-      stateTerms: Array<{ term: string; distinctiveness: number; occurrences: number }>;
-      grassrootsTerms: Array<{ term: string; distinctiveness: number; occurrences: number }>;
-    }
+    { topicId: string; topicName: string; stateTerms: RegisterTerm[]; grassrootsTerms: RegisterTerm[] }
   >();
 
-  for (const row of (vocabularyResult.data ?? []) as unknown as Array<{
-    topic_id: string;
-    register: "state" | "grassroots";
-    term: string;
-    distinctiveness: number;
-    occurrences: number;
-    topic_master: { topic_name: string } | Array<{ topic_name: string }> | null;
-  }>) {
-    const master = Array.isArray(row.topic_master) ? row.topic_master[0] : row.topic_master;
-
+  for (const row of vocabulary) {
     const entry =
       byTopic.get(row.topic_id) ??
-      {
-        topicId: row.topic_id,
-        topicName: master?.topic_name ?? "(unnamed subject)",
-        stateTerms: [],
-        grassrootsTerms: [],
-      };
+      { topicId: row.topic_id, topicName: row.topic_name ?? "(unnamed subject)", stateTerms: [], grassrootsTerms: [] };
 
-    const target = row.register === "state" ? entry.stateTerms : entry.grassrootsTerms;
-    target.push({
+    (row.register === "state" ? entry.stateTerms : entry.grassrootsTerms).push({
       term: row.term,
       distinctiveness: row.distinctiveness,
       occurrences: row.occurrences,
     });
-
     byTopic.set(row.topic_id, entry);
   }
 
@@ -435,16 +302,38 @@ export async function getRegisterComparison(limit = 12): Promise<
     .filter((t) => t.stateTerms.length > 0 && t.grassrootsTerms.length > 0)
     .map((t) => ({ ...t, contrast: contrastByTopic.get(t.topicId) ?? null }))
     // Widest gap first: the subject where the two registers share least is the
-    // one a researcher should look at, and burying it under alphabetical or
-    // insertion order wastes the finding.
+    // one a researcher should look at.
     .sort((a, b) => {
-      const aRatio = a.contrast && a.contrast.totalTerms > 0
-        ? a.contrast.sharedTerms / a.contrast.totalTerms
-        : 1;
-      const bRatio = b.contrast && b.contrast.totalTerms > 0
-        ? b.contrast.sharedTerms / b.contrast.totalTerms
-        : 1;
-      return aRatio - bRatio;
+      const ratio = (c: Contrast | null) => (c && c.totalTerms > 0 ? c.sharedTerms / c.totalTerms : 1);
+      return ratio(a.contrast) - ratio(b.contrast);
     })
     .slice(0, limit);
+}
+
+/**
+ * The most recent research-study run and its words (see docs/RESEARCH.md).
+ *
+ * Published by `npm run study`; null until a run has been published.
+ */
+export async function getConvergenceStudy(): Promise<{
+  run: ConvergenceStudyRun;
+  words: ConvergenceStudyWord[];
+} | null> {
+  const run = (
+    await read<ConvergenceStudyRun>(
+      "research study run",
+      `select run_id, created_at, label, corpus, method, direction_test, takeups, ablation,
+              word_count, significant_count
+       from convergence_study_run order by created_at desc limit 1`,
+    )
+  )[0];
+  if (!run) return null;
+  const words = await read<ConvergenceStudyWord>(
+    "research study words",
+    `select term, usage_type_count, gap_excess, q_gap, weeks, weeks_significant,
+            state_occurrences, public_occurrences, appropriation, usage_types
+     from convergence_study_word where run_id = $1 order by gap_excess desc nulls last`,
+    [run.run_id],
+  );
+  return { run, words };
 }

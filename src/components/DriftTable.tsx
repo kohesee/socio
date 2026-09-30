@@ -11,7 +11,7 @@
 import { useState, useTransition } from "react";
 import { rejectShift, revokeShiftValidation, validateShift } from "@/app/actions";
 import { Badge } from "@/components/ui/Badge";
-import type { SemanticDriftRow } from "@/lib/supabase/types";
+import type { SemanticDriftRow } from "@/lib/db/types";
 
 type ReviewState = "unreviewed" | "confirmed" | "rejected";
 

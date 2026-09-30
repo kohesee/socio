@@ -3,18 +3,19 @@
 /**
  * Server actions — the researcher's write path.
  *
- * Every action here goes through the *user-scoped* client, so RLS decides what
- * is permitted. None of them uses the service role. That is what makes the
- * policies in migration 13 load-bearing rather than decorative: a researcher
+ * Every action here runs as the signed-in researcher (`asAccount`), so RLS
+ * decides what is permitted. None of them uses the owner connection. That is
+ * what makes the policies in the RLS migration load-bearing rather than
+ * decorative: a researcher
  * can validate a shift and acknowledge an alert because a policy says so, and
  * cannot touch the corpus or the model output because no policy allows it.
  */
 
 import { revalidatePath } from "next/cache";
-import { createClient } from "@/lib/supabase/server";
 import { getCurrentUser, recordAudit } from "@/lib/auth";
+import { asAccount } from "@/lib/db";
 import { correlateWithCorrection, crossCorrelation } from "@/lib/nlp/metrics";
-import type { AnalyticsPoint } from "@/lib/supabase/types";
+import type { AnalyticsPoint } from "@/lib/db/types";
 
 export interface ActionResult {
   ok: boolean;
@@ -34,19 +35,15 @@ export async function validateShift(shiftId: string): Promise<ActionResult> {
     return { ok: false, message: "You must be a registered researcher to validate a finding." };
   }
 
-  const supabase = await createClient();
-
-  const { error } = await supabase
-    .from("semantic_shift_analysis")
-    .update({
-      validated_by: user.researcher.researcher_id,
-      validated_at: new Date().toISOString(),
-      review_outcome: "confirmed" as const,
-    })
-    .eq("shift_id", shiftId);
-
-  if (error) {
-    return { ok: false, message: `Could not record validation: ${error.message}` };
+  try {
+    await asAccount(user.authUserId).query(
+      `update semantic_shift_analysis
+       set validated_by = $2, validated_at = now(), review_outcome = 'confirmed'
+       where shift_id = $1`,
+      [shiftId, user.researcher.researcher_id],
+    );
+  } catch (error) {
+    return { ok: false, message: `Could not record validation: ${error instanceof Error ? error.message : error}` };
   }
 
   await recordAudit("validate_shift", "semantic_shift_analysis", shiftId);
@@ -75,19 +72,15 @@ export async function rejectShift(shiftId: string): Promise<ActionResult> {
     return { ok: false, message: "You must be a registered researcher to review a finding." };
   }
 
-  const supabase = await createClient();
-
-  const { error } = await supabase
-    .from("semantic_shift_analysis")
-    .update({
-      validated_by: user.researcher.researcher_id,
-      validated_at: new Date().toISOString(),
-      review_outcome: "rejected" as const,
-    })
-    .eq("shift_id", shiftId);
-
-  if (error) {
-    return { ok: false, message: `Could not record the rejection: ${error.message}` };
+  try {
+    await asAccount(user.authUserId).query(
+      `update semantic_shift_analysis
+       set validated_by = $2, validated_at = now(), review_outcome = 'rejected'
+       where shift_id = $1`,
+      [shiftId, user.researcher.researcher_id],
+    );
+  } catch (error) {
+    return { ok: false, message: `Could not record the rejection: ${error instanceof Error ? error.message : error}` };
   }
 
   await recordAudit("reject_shift", "semantic_shift_analysis", shiftId);
@@ -112,18 +105,17 @@ export async function revokeShiftValidation(shiftId: string): Promise<ActionResu
     return { ok: false, message: "You must be a registered researcher." };
   }
 
-  const supabase = await createClient();
-
-  const { error } = await supabase
-    .from("semantic_shift_analysis")
-    .update({ validated_by: null, validated_at: null, review_outcome: null })
-    .eq("shift_id", shiftId)
+  try {
     // Only the researcher who signed off may withdraw it. Reviewing someone
     // else's attestation away is a different act and needs a different control.
-    .eq("validated_by", user.researcher.researcher_id);
-
-  if (error) {
-    return { ok: false, message: `Could not withdraw validation: ${error.message}` };
+    await asAccount(user.authUserId).query(
+      `update semantic_shift_analysis
+       set validated_by = null, validated_at = null, review_outcome = null
+       where shift_id = $1 and validated_by = $2`,
+      [shiftId, user.researcher.researcher_id],
+    );
+  } catch (error) {
+    return { ok: false, message: `Could not withdraw validation: ${error instanceof Error ? error.message : error}` };
   }
 
   await recordAudit("revoke_shift_validation", "semantic_shift_analysis", shiftId);
@@ -138,18 +130,13 @@ export async function acknowledgeAlert(alertId: string): Promise<ActionResult> {
     return { ok: false, message: "You must be a registered researcher." };
   }
 
-  const supabase = await createClient();
-
-  const { error } = await supabase
-    .from("real_time_alert")
-    .update({
-      acknowledged_by: user.researcher.researcher_id,
-      acknowledged_at: new Date().toISOString(),
-    })
-    .eq("alert_id", alertId);
-
-  if (error) {
-    return { ok: false, message: `Could not acknowledge: ${error.message}` };
+  try {
+    await asAccount(user.authUserId).query(
+      "update real_time_alert set acknowledged_by = $2, acknowledged_at = now() where alert_id = $1",
+      [alertId, user.researcher.researcher_id],
+    );
+  } catch (error) {
+    return { ok: false, message: `Could not acknowledge: ${error instanceof Error ? error.message : error}` };
   }
 
   await recordAudit("acknowledge_alert", "real_time_alert", alertId);
@@ -185,31 +172,34 @@ export async function runHypothesis(hypothesisId: string): Promise<
     return { ok: false, message: "You must be a registered researcher to run an experiment." };
   }
 
-  const supabase = await createClient();
+  const database = asAccount(user.authUserId);
 
-  const { data: hypothesis, error: readError } = await supabase
-    .from("research_hypothesis")
-    .select("*")
-    .eq("hypothesis_id", hypothesisId)
-    .maybeSingle();
+  const hypothesis = await database
+    .one<{ metric_a: string; metric_b: string; lag_days: number }>(
+      "select metric_a, metric_b, lag_days from research_hypothesis where hypothesis_id = $1",
+      [hypothesisId],
+    )
+    .catch(() => null);
 
-  if (readError || !hypothesis) {
+  if (!hypothesis) {
     return { ok: false, message: "Hypothesis not found." };
   }
 
-  const { data: points, error: seriesError } = await supabase
-    .from("digital_ethnography_analytics")
-    .select("metric_name, metric_value, analysis_date, sample_size")
-    .in("metric_name", [hypothesis.metric_a, hypothesis.metric_b])
-    .is("dimension", null)
-    .order("analysis_date", { ascending: true });
-
-  if (seriesError) {
-    return { ok: false, message: `Could not read metric series: ${seriesError.message}` };
+  let points: AnalyticsPoint[];
+  try {
+    points = await database.query<AnalyticsPoint>(
+      `select metric_name, metric_value, analysis_date, sample_size
+       from digital_ethnography_analytics
+       where metric_name = any($1::text[]) and dimension is null
+       order by analysis_date`,
+      [[hypothesis.metric_a, hypothesis.metric_b]],
+    );
+  } catch (error) {
+    return { ok: false, message: `Could not read metric series: ${error instanceof Error ? error.message : error}` };
   }
 
   const byMetric = new Map<string, Map<string, number>>();
-  for (const point of (points ?? []) as AnalyticsPoint[]) {
+  for (const point of points) {
     const bucket = byMetric.get(point.metric_name) ?? new Map<string, number>();
     bucket.set(point.analysis_date, point.metric_value);
     byMetric.set(point.metric_name, bucket);
@@ -272,22 +262,20 @@ export async function runHypothesis(hypothesisId: string): Promise<
     { lag: 0, correlation: 0, pValue: 1, n: 0 },
   );
 
-  const { error: writeError } = await supabase.from("hypothesis_run").insert({
-    hypothesis_id: hypothesisId,
-    correlation: result.coefficient,
-    sample_size: result.n,
-    window_start: dates[0],
-    window_end: dates[dates.length - 1],
-    p_value: result.pValue,
-    effective_n: result.effectiveN,
-    corrected_p_value: result.correctedPValue,
-    verdict: result.verdict,
-    verdict_kind: result.verdictKind,
-    run_by: user.researcher.researcher_id,
-  });
-
-  if (writeError) {
-    return { ok: false, message: `Could not record the run: ${writeError.message}` };
+  try {
+    await database.query(
+      `insert into hypothesis_run
+         (hypothesis_id, correlation, sample_size, window_start, window_end, p_value,
+          effective_n, corrected_p_value, verdict, verdict_kind, run_by)
+       values ($1, $2, $3, $4::date, $5::date, $6, $7, $8, $9, $10, $11)`,
+      [
+        hypothesisId, result.coefficient, result.n, dates[0], dates[dates.length - 1], result.pValue,
+        result.effectiveN, result.correctedPValue, result.verdict, result.verdictKind,
+        user.researcher.researcher_id,
+      ],
+    );
+  } catch (error) {
+    return { ok: false, message: `Could not record the run: ${error instanceof Error ? error.message : error}` };
   }
 
   await recordAudit("run_hypothesis", "research_hypothesis", hypothesisId, {

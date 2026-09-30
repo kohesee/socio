@@ -43,6 +43,9 @@ yarn-error.log*
 # Real-data snapshots (npm run corpus:real). Reddit content belongs to its
 # authors; the snapshot is rebuilt from the public archive, not redistributed.
 /data/corpus-real
+# Encoded occurrence vectors and cached Gemma replies, rebuilt on demand.
+/data/study-cache
+/data/llm-cache.json
 
 # source reference material
 # The mockup and the specification are tracked deliberately — they are the
@@ -62,3 +65,7 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+
+# Study outputs (npm run study). Regenerated from the snapshot, and they quote
+# Reddit posts, so like the snapshot they are not redistributed.
+/paper/results

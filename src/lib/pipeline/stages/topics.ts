@@ -5,6 +5,12 @@
  * resulting topics against the previous window's, and writes one timeline row
  * per topic.
  *
+ * Topics are found on contextual document embeddings (multilingual-e5-large),
+ * with register style erased, by a k-means whose rows carry topic identity from
+ * one window to the next — see pipeline/topics.py. This replaced TF-IDF + NMF,
+ * whose topics were bundles of words that co-occurred in one week and which
+ * had to discard most of the vocabulary to stop finding the register split.
+ *
  * This runs over a whole window rather than per document, because a topic model
  * is a statement about a corpus. It is also why the stage is idempotent:
  * re-running it for the same window recomputes and overwrites that window's
@@ -12,7 +18,6 @@
  * history behind.
  */
 
-import { ANALYSIS_LANGUAGE } from "@/lib/collectors/text";
 import { stopwordsFor } from "@/lib/nlp/stopwords";
 import { fitTopicsInPython, type PythonTopicResponse } from "@/lib/pipeline/python";
 import { tokenStrings } from "@/lib/nlp/tokenize";
@@ -22,7 +27,7 @@ import {
   topicCoherence,
 } from "@/lib/nlp/topics";
 import { aggregateSentiment } from "@/lib/nlp/sentiment";
-import type { AuthorType } from "@/lib/supabase/types";
+import type { AuthorType } from "@/lib/db/types";
 import {
   type PipelineContext,
   type StageResult,
@@ -32,9 +37,11 @@ import {
   windowEnd,
   windowStart,
 } from "../context";
+import { raiseAlerts } from "../alerts";
 import { ensureModel } from "../models";
+import { loadWindow as loadWindowDocuments } from "../windows";
 
-/** Below this a window has too little text for NMF to find structure in. */
+/** Below this a window has too few documents to find structure in. */
 const MIN_DOCUMENTS = 20;
 
 interface WindowDocument {
@@ -49,74 +56,12 @@ async function loadWindow(
   start: Date,
   end: Date,
 ): Promise<WindowDocument[]> {
-  // Paged, because a busy window can exceed PostgREST's row cap and silently
-  // truncating the corpus would quietly change every topic.
-  const pageSize = 1000;
-  const documents: WindowDocument[] = [];
-
-  for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await context.db
-      .from("digital_content_master")
-      .select("content_id, content_text, author_type, nlp_processing_result(sentiment_score)")
-      .gte("publish_date", start.toISOString())
-      .lt("publish_date", end.toISOString())
-      // English only: see ANALYSIS_LANGUAGE.
-      .eq("language", ANALYSIS_LANGUAGE)
-      .not("processed_at", "is", null)
-      .order("publish_date", { ascending: true })
-      .order("content_id", { ascending: true })
-      .range(offset, offset + pageSize - 1);
-
-    if (error) throw new Error(`could not load window: ${error.message}`);
-    if (!data || data.length === 0) break;
-
-    for (const row of data) {
-      const results = (row as unknown as { nlp_processing_result: Array<{ sentiment_score: number | null }> })
-        .nlp_processing_result;
-      documents.push({
-        content_id: row.content_id,
-        content_text: row.content_text,
-        author_type: row.author_type as AuthorType,
-        sentiment_score: results?.[0]?.sentiment_score ?? null,
-      });
-    }
-
-    if (data.length < pageSize) break;
-  }
-
-  return documents;
+  return loadWindowDocuments(context.db, start, end);
 }
 
 /**
- * Fit NMF over a window's documents, on **shared vocabulary only**.
- *
- * This restriction is the difference between a topic model that discovers
- * subjects and one that rediscovers the register split.
- *
- * Official and public writing differ in almost every word that is not a subject
- * noun — one says "the outlay sanctioned for water has been fully utilised",
- * the other says "the tank stays empty". Those phrasings are the highest-weight
- * features in the matrix, so an unrestricted NMF finds *them* first and returns
- * topics like "sanctioned outlay · utilised" holding 134 official documents and
- * zero public ones. Every topic is then a register, the register_balance column
- * is ±1 by construction, and the whole state-versus-grassroots comparison has
- * nothing to compare because the two sides never land in the same topic.
- *
- * Restricting the vocabulary to terms both registers actually use removes the
- * register signal from the factorisation and leaves the subject signal, which
- * is what the topics are supposed to be. "water", "supply", "connection" are
- * kept; "sanctioned outlay" and "tanker" are not.
- *
- * The excluded vocabulary is not discarded from the platform — it is precisely
- * what the align stage reports, per topic, as each register's characteristic
- * way of describing that subject. Topics are found on what the two sides share;
- * the comparison is made on what they do not.
- *
- * Falls back to the full vocabulary when too little is shared, because a topic
- * model over forty terms is worse than one contaminated by register.
- */
-/**
- * Lambda for the temporal prior.
+ * Lambda for the temporal prior: last window's centroid counts as this fraction
+ * of a typical topic's mass when the centroid is re-estimated.
  *
  * Deliberately modest. The corpus this platform is built for contains abrupt
  * vocabulary appearances — a word that did not exist last week is precisely the
@@ -124,16 +69,16 @@ async function loadWindow(
  * is set high enough that a topic keeps its identity through ordinary drift and
  * low enough that it can follow a real shift within a window or two.
  *
- * Tested: at this order of magnitude a topic still travels, while at lambda 20
- * it barely moves at all (scripts/test-dtm.ts).
+ * pipeline/tests/test_topics.py checks that at this value a topic keeps its
+ * row across windows and a new subject still forms in a free one.
  */
 const EVOLUTION_RATE = 0.35;
 
 /**
  * Spare rows kept free so a new subject has somewhere to form.
  *
- * A fixed-rank factorisation whose every row is held by a live topic cannot
- * represent topic birth — the model can only deform what it already has. The
+ * A fixed-rank model whose every row is held by a live topic cannot represent
+ * topic birth — it can only deform what it already has. The
  * first dynamic run demonstrated this precisely: every one of the twelve topics
  * tracked all thirty-five windows, which is the continuity the prior is for,
  * and not a single new topic appeared in ten weeks of corpus. Perfect stability
@@ -154,47 +99,37 @@ const TOPIC_BIRTH_RESERVE = 3;
  * bare proportion lets a small window create one from three documents.
  */
 const MIN_DOCUMENTS_FOR_NEW_TOPIC = 12;
+/**
+ * The share is of either register's documents, not of the window's. A week is
+ * ~150 releases to ~1,000 posts, and a share of the whole window let a subject
+ * the state spent a fifth of its releases on go unrecorded because the public
+ * did not discuss it — the first real embedding run dropped half the week's
+ * releases that way.
+ */
 const MIN_SHARE_FOR_NEW_TOPIC = 0.04;
 
 /** Ceiling on the rank, so a corpus that never retires anything cannot grow without bound. */
 const MAX_TOPIC_RANK_FACTOR = 2;
 
-/** The previous window's model, projected into the current fit. */
+/** The previous window's model, carried into the current fit. */
 interface TopicPrior {
-  /** Topic-term matrix, rows ordered by model_row. Plain arrays: this crosses
-   *  a process boundary as JSON. */
-  h: number[][];
-  /** Vocabulary the rows are indexed by. */
-  terms: string[];
-  /** Rows with no live topic, free for a new one to form in. */
-  freeRows: boolean[];
+  /** Centroid per model row, raw embedding space; null for a free row. */
+  centroids: Array<number[] | null>;
 }
 
 /**
  * Fit one window, in Python.
  *
- * The modelling itself — TF-IDF, NMF, the temporal prior — now runs in
- * scikit-learn and NumPy, which is both what the specification asks for and the
- * better tool. What stays here is orchestration: loading the window, deciding
- * the rank, and persisting what comes back.
- *
- * Two things moved across with it and are worth naming, because they were the
- * hard-won parts:
- *
- *   · the register-restricted vocabulary, which is the fix for this project's
- *     deepest modelling bug — fitted on everything, the model separated
- *     documents by who wrote them rather than what they were about;
- *
- *   · the temporal prior, which scikit-learn has no notion of, since `NMF`
- *     fits one matrix and has no concept of a previous one.
+ * The service reads each document's stored embedding (embedding any that are
+ * missing), erases register, and fits the topics; labels come back as the
+ * words most over-represented in each topic. What stays here is orchestration:
+ * loading the window, deciding the rank, and persisting what comes back.
  *
  * Tokenisation for *coherence* stays in TypeScript. Coherence is judged against
- * the full document text rather than the restricted view, and shipping the
- * whole corpus across the process boundary twice to compute one number would
- * cost more than the number is worth.
+ * the full document text, and shipping the corpus across the process boundary
+ * twice to compute one number would cost more than the number is worth.
  */
 async function fitWindow(
-  context: PipelineContext,
   documents: WindowDocument[],
   topicCount: number,
   prior?: TopicPrior,
@@ -204,26 +139,18 @@ async function fitWindow(
 }> {
   const stopwords = stopwordsFor("register-comparison");
 
-  const response = await fitTopicsInPython(
-    {
-      documents: documents.map((d) => d.content_text),
-      registers: documents.map((d) => d.author_type),
-      stopWords: [...stopwords],
-      nTopics: topicCount,
-      previousH: prior ? prior.h : null,
-      previousTerms: prior ? prior.terms : null,
-      evolutionRate: prior ? EVOLUTION_RATE : 0,
-      freeRows: prior ? prior.freeRows : null,
-      // Fixed, though it matters far less than it used to: scikit-learn's
-      // NNDSVD initialisation is derived from the data's own singular vectors,
-      // so there is little left for a seed to change. The previous
-      // implementation seeded random initialisation, where the same documents
-      // under different seeds produced near-unrelated topics and a fixed seed
-      // made one arbitrary answer reproducible rather than making the fit
-      // stable.
-      randomState: 42,
-    },
-  );
+  const response = await fitTopicsInPython({
+    contentIds: documents.map((d) => d.content_id),
+    documents: documents.map((d) => d.content_text),
+    registers: documents.map((d) => d.author_type),
+    stopWords: [...stopwords],
+    nTopics: topicCount,
+    prior: prior ? prior.centroids : null,
+    evolutionRate: prior ? EVOLUTION_RATE : 0,
+    // Seeds only the free rows' k-means++ starts, of which the best of several
+    // is kept; anchored rows start at their prior whatever the seed.
+    randomState: 42,
+  });
 
   const documentSets = documents.map(
     (d) => new Set(tokenStrings(d.content_text, { extraStopwords: stopwords })),
@@ -265,22 +192,17 @@ export async function topicStage(
     const model = await ensureModel(context, "topic_model");
     // Load the live topics and their model rows, so the fit can continue them
     // rather than rediscover them. This is the step that makes the model
-    // dynamic; without it each window is an independent factorisation and
+    // dynamic; without it each window is an independent fit and
     // topic identity has to be guessed from the outputs afterwards.
-    const { data: liveTopics, error: liveError } = await context.db
-      .from("topic_master")
-      .select("topic_id, top_terms, model_row")
-      .is("retired_at", null)
-      .not("model_row", "is", null)
-      .order("model_row", { ascending: true });
-
-    if (liveError) throw new Error(`could not read live topics: ${liveError.message}`);
-
-    const live = (liveTopics ?? []) as Array<{
+    const live = await context.db.query<{
       topic_id: string;
-      top_terms: Array<{ term: string; weight: number }> | null;
+      centroid: string | null;
       model_row: number;
-    }>;
+    }>(
+      `select topic_id, centroid::text as centroid, model_row from topic_master
+       where retired_at is null and model_row is not null
+       order by model_row`,
+    );
 
     // Rank for this window: enough rows for every live topic plus a few spare,
     // so emergence is representable. See TOPIC_BIRTH_RESERVE.
@@ -291,17 +213,14 @@ export async function topicStage(
 
     const prior = buildPrior(live, effectiveRank);
 
-    const { response: fitted, documentSets } = await fitWindow(
-      context,
-      documents,
-      effectiveRank,
-      prior.model,
-    );
+    const { response: fitted, documentSets } = await fitWindow(documents, effectiveRank, prior.model);
 
-    const sharedVocabulary = fitted.registerRestricted ? fitted.sharedVocabulary : 0;
+    // pgvector's text form, for the centroid each topic carries to the next window.
+    const centroidOf = (index: number) =>
+      fitted.centroids[index] ? `[${fitted.centroids[index].join(",")}]` : null;
 
-    // Labels are still derived here. Python returns the topic-term
-    // distributions; turning them into a readable name is a presentation
+    // Labels are still derived here. Python returns each topic's
+    // over-represented words; turning them into a readable name is a presentation
     // decision that belongs with the rest of the presentation logic, and
     // disambiguating against sibling topics needs the whole set at once.
     const descriptors = labelTopics(fitted.topics);
@@ -309,13 +228,13 @@ export async function topicStage(
     // -- Topic identity ---------------------------------------------------
     //
     // This is what makes the model *dynamic* rather than simply re-run. Each
-    // window is factorised independently, so a topic that persists comes back
+    // window is fitted independently, so a topic that persists comes back
     // with different axes, a different index, and often a different label. If
     // identity were carried by the label, the same underlying topic would get a
     // fresh row every week and every timeline would be one point long.
     //
-    // Instead each fitted topic is matched against the stored topic-term
-    // distributions by cosine similarity. A match above threshold inherits that
+    // Instead each fitted topic is matched against the stored topics' terms by
+    // cosine similarity. A match above threshold inherits that
     // topic's row and its accumulated history; anything unmatched is a genuinely
     // new topic and gets a new row.
     // One *step* back, not one span. With sliding windows the adjacent
@@ -323,14 +242,12 @@ export async function topicStage(
     // every intermediate window and throw away the resolution sliding buys.
     const previousStart = previousWindow(targetStart, windowStepDays);
 
-    const { data: existingTopics, error: existingError } = await context.db
-      .from("topic_master")
-      .select("topic_id, topic_name, top_terms, created_date")
-      .is("retired_at", null);
+    const existingTopics = await context.db.query<{
+      topic_id: string;
+      top_terms: Array<{ term: string; weight: number }> | null;
+    }>("select topic_id, top_terms from topic_master where retired_at is null");
 
-    if (existingError) throw new Error(`could not read existing topics: ${existingError.message}`);
-
-    const stored = (existingTopics ?? []).map((row) => ({
+    const stored = existingTopics.map((row) => ({
       id: row.topic_id,
       topTerms: (row.top_terms ?? []) as Array<{ term: string; weight: number }>,
     }));
@@ -342,9 +259,8 @@ export async function topicStage(
     // mapping is a lookup, not a similarity search.
     //
     // Note what `continued` is NOT used for here. It reports whether the prior
-    // actually anchored the row — whether any of the topic's vocabulary
-    // survived into this window's term list — which is a statement about the
-    // fit, not about identity. Treating an unanchored row as a new topic was
+    // actually anchored the row, which is a statement about the fit, not about
+    // identity. Treating an unanchored row as a new topic was
     // the first version and it collided immediately: the row's live owner still
     // held it, so two topics claimed one slot. Ownership decides; the retire
     // path is what ends it.
@@ -405,47 +321,88 @@ export async function topicStage(
       const existingId = matched.get(descriptor.index);
       if (!existingId) continue;
 
-      const { error } = await context.db
-        .from("topic_master")
-        .update({
-          topic_name: descriptor.label,
-          top_terms: descriptor.topTerms,
-          coherence: topicCoherence(descriptor.topTerms.map((t) => t.term), documentSets),
-          // Reassert the row. Usually a no-op, and load-bearing in the one case
-          // that matters: a topic matched by the fallback rather than by
-          // ownership is one that had retired and come back, so it needs its
-          // slot restored and its retirement lifted. Without this it would be
-          // refreshed, stay retired, and vanish from the next window's prior.
-          model_row: descriptor.index,
-          retired_at: null,
-        })
-        .eq("topic_id", existingId);
-
-      if (error) {
-        context.log(`[topics] could not refresh topic ${existingId}: ${error.message}`);
+      // model_row and retired_at are reasserted. Usually a no-op, and
+      // load-bearing in the one case that matters: a topic matched by the
+      // fallback rather than by ownership is one that had retired and come
+      // back, so it needs its slot restored and its retirement lifted. Without
+      // this it would be refreshed, stay retired, and vanish from the next
+      // window's prior.
+      // A row can come back empty: k-means may leave a topic with no documents
+      // this window. It keeps its name and terms rather than being renamed to
+      // nothing, and writes no timeline row, so a topic that stays empty
+      // retires (retireStaleTopics) instead of holding its row forever.
+      const hasDocuments = (tallies[descriptor.index]?.total ?? 0) > 0 && descriptor.topTerms.length > 0;
+      try {
+        if (hasDocuments) {
+          await context.db.query(
+            `update topic_master
+             set topic_name = $2, top_terms = $3::jsonb, coherence = $4, model_row = $5, retired_at = null,
+                 centroid = $6::extensions.vector
+             where topic_id = $1`,
+            [
+              existingId,
+              descriptor.label,
+              JSON.stringify(descriptor.topTerms),
+              topicCoherence(descriptor.topTerms.map((t) => t.term), documentSets),
+              descriptor.index,
+              centroidOf(descriptor.index),
+            ],
+          );
+        } else {
+          await context.db.query(
+            `update topic_master
+             set model_row = $2, retired_at = null, centroid = $3::extensions.vector
+             where topic_id = $1`,
+            [existingId, descriptor.index, centroidOf(descriptor.index)],
+          );
+        }
+      } catch (error) {
+        context.log(`[topics] could not refresh topic ${existingId}: ${error instanceof Error ? error.message : error}`);
         continue;
       }
       topicIdByIndex.set(descriptor.index, existingId);
     }
 
+    const registerTotals = {
+      state: documents.filter((d) => d.author_type === "state").length,
+      grassroots: documents.filter((d) => d.author_type === "grassroots").length,
+    };
+
     // A spare row only becomes a topic if it earned one.
     //
-    // NMF puts some mass in every row it is given, so an unanchored reserve row
+    // k-means puts some documents in every row it is given, so an unanchored reserve row
     // always looks like a topic. Persisting them unconditionally made the model
     // create three topics every window until it hit the rank ceiling — birth
     // with nothing being born. A new subject has to be carrying a real share of
-    // the window's documents, not just whatever the factorisation could not
+    // the window's documents, not just whatever the fit could not
     // explain elsewhere.
     const newDescriptors = descriptors.filter((d) => {
       if (matched.has(d.index)) return false;
-      const documentCount = tallies[d.index]?.total ?? 0;
-      return documentCount >= Math.max(MIN_DOCUMENTS_FOR_NEW_TOPIC, documents.length * MIN_SHARE_FOR_NEW_TOPIC);
+      const tally = tallies[d.index];
+      if (!tally || tally.total < MIN_DOCUMENTS_FOR_NEW_TOPIC) return false;
+      // Each register's share needs a floor of its own: in a week where a
+      // source has a gap (13 releases), 4% of the state is half a document, and
+      // any public topic with one release in it would qualify.
+      const floor = MIN_DOCUMENTS_FOR_NEW_TOPIC / 2;
+      return (
+        tally.state >= Math.max(floor, registerTotals.state * MIN_SHARE_FOR_NEW_TOPIC) ||
+        tally.grassroots >= Math.max(floor, registerTotals.grassroots * MIN_SHARE_FOR_NEW_TOPIC)
+      );
     });
 
     if (newDescriptors.length > 0) {
-      const { data: inserted, error: insertError } = await context.db
-        .from("topic_master")
-        .insert(
+      // Matched back by model_row, which is distinct per new topic: the order
+      // of a multi-row RETURNING is not guaranteed to follow the input.
+      const inserted = await context.db.query<{ topic_id: string; model_row: number }>(
+        `insert into topic_master
+           (topic_name, model_row, description, category, top_terms, coherence, created_date, centroid)
+         select x.topic_name, x.model_row, x.description, x.category, x.top_terms, x.coherence, x.created_date,
+                x.centroid::extensions.vector
+         from jsonb_to_recordset($1::jsonb) as x(
+           topic_name text, model_row integer, description text, category text,
+           top_terms jsonb, coherence double precision, created_date date, centroid text)
+         returning topic_id, model_row`,
+        [JSON.stringify(
           newDescriptors.map((descriptor) => ({
             topic_name: descriptor.label,
             // Claim the row the fit formed it in, so the next window can
@@ -460,32 +417,27 @@ export async function topicStage(
             top_terms: descriptor.topTerms,
             coherence: topicCoherence(descriptor.topTerms.map((t) => t.term), documentSets),
             created_date: toDateString(targetStart),
+            centroid: centroidOf(descriptor.index),
           })),
-        )
-        .select("topic_id, topic_name");
+        )],
+      );
 
-      if (insertError) throw new Error(`topic write failed: ${insertError.message}`);
-
-      // Insert returns rows in request order, so index alignment holds.
-      (inserted ?? []).forEach((row, position) => {
-        const descriptor = newDescriptors[position];
-        if (descriptor) topicIdByIndex.set(descriptor.index, row.topic_id);
-      });
+      for (const row of inserted) {
+        topicIdByIndex.set(row.model_row, row.topic_id);
+      }
     }
 
     // Growth rate needs the previous window's frequency for the same topic.
     const previousPeriod = toDateString(previousStart);
     const topicIds = [...topicIdByIndex.values()];
 
-    const { data: previousTimeline } = await context.db
-      .from("topic_evolution_timeline")
-      .select("topic_id, frequency")
-      .eq("time_period", previousPeriod)
-      .in("topic_id", topicIds.length > 0 ? topicIds : ["00000000-0000-0000-0000-000000000000"]);
-
-    const previousFrequency = new Map(
-      (previousTimeline ?? []).map((row) => [row.topic_id, row.frequency]),
+    const previousTimeline = await context.db.query<{ topic_id: string; frequency: number }>(
+      `select topic_id, frequency from topic_evolution_timeline
+       where time_period = $1 and topic_id = any($2::uuid[])`,
+      [previousPeriod, topicIds],
     );
+
+    const previousFrequency = new Map(previousTimeline.map((row) => [row.topic_id, row.frequency]));
 
     const timelineRows = descriptors
       .map((descriptor, index) => {
@@ -493,6 +445,8 @@ export async function topicStage(
         if (!topicId) return null;
 
         const tally = tallies[index];
+        // No documents, no observation: see the refresh above.
+        if (tally.total === 0) return null;
         const previous = previousFrequency.get(topicId) ?? 0;
 
         // Fractional change. A topic appearing for the first time has no
@@ -514,10 +468,20 @@ export async function topicStage(
       .filter((r): r is NonNullable<typeof r> => r !== null);
 
     if (timelineRows.length > 0) {
-      const { error: timelineError } = await context.db
-        .from("topic_evolution_timeline")
-        .upsert(timelineRows, { onConflict: "topic_id,time_period" });
-      if (timelineError) throw new Error(`timeline write failed: ${timelineError.message}`);
+      await context.db.query(
+        `insert into topic_evolution_timeline
+           (topic_id, time_period, frequency, growth_rate, sentiment_trend, state_frequency, grassroots_frequency)
+         select x.topic_id, x.time_period, x.frequency, x.growth_rate, x.sentiment_trend,
+                x.state_frequency, x.grassroots_frequency
+         from jsonb_to_recordset($1::jsonb) as x(
+           topic_id uuid, time_period date, frequency integer, growth_rate double precision,
+           sentiment_trend double precision, state_frequency integer, grassroots_frequency integer)
+         on conflict (topic_id, time_period) do update
+           set frequency = excluded.frequency, growth_rate = excluded.growth_rate,
+               sentiment_trend = excluded.sentiment_trend, state_frequency = excluded.state_frequency,
+               grassroots_frequency = excluded.grassroots_frequency`,
+        [JSON.stringify(timelineRows)],
+      );
     }
 
     await persistAssignments(context, assignments, topicIdByIndex);
@@ -534,9 +498,8 @@ export async function topicStage(
         `window ${toDateString(targetStart)} · ${documents.length} docs · ` +
         `${descriptors.length} topics · ${matched.size} continued · ` +
         `${newDescriptors.length} new · ` +
-        (sharedVocabulary > 0
-          ? `fitted on ${sharedVocabulary} shared terms`
-          : "fitted on full vocabulary (too little shared)"),
+        (fitted.embedded > 0 ? `${fitted.embedded} documents embedded · ` : "") +
+        `labelled from ${fitted.vocabulary} terms`,
     };
   });
 }
@@ -569,8 +532,7 @@ async function raiseTopicAlerts(
 
   if (alerts.length === 0) return;
 
-  const { error } = await context.db.from("real_time_alert").insert(alerts);
-  if (error) context.log(`[topics] alert write failed: ${error.message}`);
+  await raiseAlerts(context, alerts);
 }
 
 /**
@@ -596,46 +558,37 @@ async function retireStaleTopics(
     new Date(currentWindow.getTime() - staleSpans * windowDays * 86_400_000),
   );
 
-  const { data: active, error } = await context.db
-    .from("topic_master")
-    .select("topic_id, topic_evolution_timeline(time_period)")
-    .is("retired_at", null);
-
-  if (error) {
-    context.log(`[topics] could not scan for stale topics: ${error.message}`);
-    return;
-  }
-
-  const stale = (active ?? [])
-    .filter((row) => {
-      const periods = (row as unknown as {
-        topic_evolution_timeline: Array<{ time_period: string }>;
-      }).topic_evolution_timeline;
-
-      // A topic with no timeline rows at all was created this run and has not
-      // been written yet; leaving it alone avoids retiring newborns.
-      if (!periods || periods.length === 0) return false;
-
-      const latest = periods.reduce((max, p) => (p.time_period > max ? p.time_period : max), "");
-      return latest < cutoff;
-    })
-    .map((row) => row.topic_id);
+  // A topic with no timeline rows at all was created this run and has not been
+  // written yet; the inner join leaves it alone rather than retiring newborns.
+  const stale = (
+    await context.db.query<{ topic_id: string }>(
+      `select t.topic_id
+       from topic_master t
+       join topic_evolution_timeline e on e.topic_id = t.topic_id
+       where t.retired_at is null
+       group by t.topic_id
+       having max(e.time_period) < $1::date`,
+      [cutoff],
+    )
+  ).map((row) => row.topic_id);
 
   if (stale.length === 0) return;
 
   // Retiring frees the model row. Topic death is what makes topic birth
-  // possible in a fixed-rank factorisation: the next fit sees the slot as
+  // possible in a fixed-rank model: the next fit sees the slot as
   // unanchored and can form something genuinely new in it. Leaving the row
   // claimed by a dead topic would slowly starve the model of places to put new
   // subjects, which is the failure mode of a dynamic model that only ever
   // deforms what it started with.
-  const { error: retireError } = await context.db
-    .from("topic_master")
-    .update({ retired_at: toDateString(currentWindow), model_row: null })
-    .in("topic_id", stale);
-
-  if (retireError) context.log(`[topics] could not retire topics: ${retireError.message}`);
-  else context.log(`[topics] retired ${stale.length} stale topics`);
+  try {
+    await context.db.query(
+      "update topic_master set retired_at = $2::date, model_row = null where topic_id = any($1::uuid[])",
+      [stale, toDateString(currentWindow)],
+    );
+    context.log(`[topics] retired ${stale.length} stale topics`);
+  } catch (error) {
+    context.log(`[topics] could not retire topics: ${error instanceof Error ? error.message : error}`);
+  }
 }
 
 /**
@@ -675,36 +628,31 @@ async function persistAssignments(
 
   if (payload.length === 0) return;
 
-  const { error } = await context.db.rpc("assign_document_topics", { assignments: payload });
-  if (error) context.log(`[topics] assignment write failed: ${error.message}`);
+  await context.db
+    .query("select assign_document_topics($1::jsonb)", [JSON.stringify(payload)])
+    .catch((error: unknown) =>
+      context.log(`[topics] assignment write failed: ${error instanceof Error ? error.message : error}`),
+    );
 }
 
 /**
- * Assemble the previous window's topics into a prior for the next fit.
+ * Assemble the live topics' centroids into a prior for the next fit.
  *
- * The prior is built over the union of the stored topics' own vocabularies
- * rather than over the coming window's — which is not known yet — and
- * factorize() projects it onto whatever terms this window actually has. A term
- * the stored topics never carried starts at zero, because no prior evidence
- * about it exists; inventing a weight for it is the one thing a prior must not
- * do.
- *
- * Stored distributions are the top-weighted terms, not the full row, so the
- * prior is sparse. That is the right kind of lossy: the terms that define a
- * topic are exactly the ones retained, and the tail that is dropped is the part
- * carrying least information about identity.
+ * Row i of the prior is the centroid of the topic owning model row i; rows no
+ * live topic owns are left free for a new subject to form in.
  */
 function buildPrior(
-  liveTopics: Array<{
-    topic_id: string;
-    top_terms: Array<{ term: string; weight: number }> | null;
-    model_row: number;
-  }>,
+  liveTopics: Array<{ topic_id: string; centroid: string | null; model_row: number }>,
   topicCount: number,
 ): { model?: TopicPrior; topicIdByRow: Map<number, string> } {
   const topicIdByRow = new Map<number, string>();
+  const centroids: Array<number[] | null> = new Array(topicCount).fill(null);
+
   for (const topic of liveTopics) {
-    if (topic.model_row < topicCount) topicIdByRow.set(topic.model_row, topic.topic_id);
+    if (topic.model_row >= topicCount) continue;
+    topicIdByRow.set(topic.model_row, topic.topic_id);
+    // pgvector's text form is a JSON array.
+    if (topic.centroid) centroids[topic.model_row] = JSON.parse(topic.centroid) as number[];
   }
 
   // Nothing to continue: the first window of a run, or a corpus whose topics
@@ -712,33 +660,5 @@ function buildPrior(
   // one — there is no past to be dynamic about.
   if (topicIdByRow.size === 0) return { topicIdByRow };
 
-  const vocabulary: string[] = [];
-  const columnOf = new Map<string, number>();
-  for (const topic of liveTopics) {
-    for (const { term } of topic.top_terms ?? []) {
-      if (columnOf.has(term)) continue;
-      columnOf.set(term, vocabulary.length);
-      vocabulary.push(term);
-    }
-  }
-  if (vocabulary.length === 0) return { topicIdByRow };
-
-  // Row-major nested arrays rather than a flat typed array: this is serialised
-  // to JSON for the Python process, and a Float64Array does not survive that.
-  const h: number[][] = Array.from({ length: topicCount }, () =>
-    new Array<number>(vocabulary.length).fill(0),
-  );
-  const freeRows = new Array<boolean>(topicCount).fill(true);
-
-  for (const topic of liveTopics) {
-    if (topic.model_row >= topicCount) continue;
-    for (const { term, weight } of topic.top_terms ?? []) {
-      const column = columnOf.get(term);
-      if (column === undefined) continue;
-      h[topic.model_row][column] = weight;
-    }
-    freeRows[topic.model_row] = false;
-  }
-
-  return { model: { h, terms: vocabulary, freeRows }, topicIdByRow };
+  return { model: { centroids }, topicIdByRow };
 }

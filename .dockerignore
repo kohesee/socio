@@ -13,3 +13,8 @@ venv
 *.log
 *.tmp.*
 data/corpus-real
+# Research-study caches and outputs: half a gigabyte of occurrence vectors the
+# images never read, and results that belong on the host.
+data/study-cache
+data/llm-cache.json
+paper

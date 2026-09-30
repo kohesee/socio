@@ -24,7 +24,7 @@
 import { useState, useTransition } from "react";
 import { runHypothesis } from "@/app/actions";
 import { Badge } from "@/components/ui/Badge";
-import type { ResearchHypothesis } from "@/lib/supabase/types";
+import type { ResearchHypothesis } from "@/lib/db/types";
 
 type VerdictKind = "unsupported" | "weak" | "worth-a-look" | "insufficient";
 

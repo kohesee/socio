@@ -366,7 +366,7 @@ export default async function ResearchPage() {
                   {pureAfter !== undefined ? `${Math.round(pureAfter * 100)}%` : "—"}
                 </strong>{" "}
                 are more than 85% one register. Skipping the removal also produces an
-                apparent lead in the direction test (p = 0.09) that is style, not usage.
+                apparent lead in the direction test (p = 0.095) that is style, not usage.
               </p>
               <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--text-tertiary)" }}>
                 The direction test is validated on simulated corpora where the truth is

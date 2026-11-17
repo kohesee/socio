@@ -327,13 +327,18 @@ export async function topicStage(
       // back, so it needs its slot restored and its retirement lifted. Without
       // this it would be refreshed, stay retired, and vanish from the next
       // window's prior.
-      // A row can come back empty: k-means may leave a topic with no documents
-      // this window. It keeps its name and terms rather than being renamed to
-      // nothing, and writes no timeline row, so a topic that stays empty
-      // retires (retireStaleTopics) instead of holding its row forever.
-      const hasDocuments = (tallies[descriptor.index]?.total ?? 0) > 0 && descriptor.topTerms.length > 0;
+      // A topic is renamed only from a window where it holds enough documents
+      // to be named from. A row can come back empty — k-means may leave a topic
+      // with nothing this window — or nearly so: the last windows of a snapshot
+      // hold a handful of documents, every word in them ties, and the first
+      // real-corpus run renamed a topic of 13,000 public posts "Undertake
+      // product" from two press releases. Such a topic keeps its last name and
+      // terms; an empty one also writes no timeline row (below), so a topic
+      // that stays empty retires instead of holding its row forever.
+      const canRename =
+        (tallies[descriptor.index]?.total ?? 0) >= MIN_DOCUMENTS_FOR_NEW_TOPIC && descriptor.topTerms.length > 0;
       try {
-        if (hasDocuments) {
+        if (canRename) {
           await context.db.query(
             `update topic_master
              set topic_name = $2, top_terms = $3::jsonb, coherence = $4, model_row = $5, retired_at = null,

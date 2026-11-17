@@ -99,10 +99,19 @@ export async function alignStage(
   return runStage(context, "align", async () => {
     const { windowDays, windowStepDays } = context.config;
 
+    // Anchored to the most recent window the topic stage fitted, not to today.
+    // In live operation those are the same — the topic stage fits the last
+    // complete window — but over a snapshot that ended weeks ago, "the four
+    // spans before today" held no documents and the State vs Grassroots page
+    // stayed empty.
     const live = windowStart(new Date(), windowDays, windowStepDays);
+    const latest = await context.db.one<{ period: string | null }>(
+      "select max(time_period)::text as period from topic_evolution_timeline",
+    );
+    const latestEnd = latest?.period ? windowEnd(new Date(`${latest.period}T00:00:00Z`), windowDays) : live;
     const end = options.targetWindowStart
       ? windowEnd(options.targetWindowStart, windowDays)
-      : new Date(live.getTime());
+      : new Date(Math.min(live.getTime(), latestEnd.getTime()));
     const start = new Date(end.getTime() - LOOKBACK_SPANS * windowDays * 86_400_000);
 
     const stopwords = stopwordsFor("register-comparison");

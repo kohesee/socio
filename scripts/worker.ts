@@ -76,7 +76,24 @@ async function main(): Promise<void> {
     log: (message) => console.log(`${timestamp()} ${message}`),
   });
 
-  if (bootstrap) {
+  // `--bootstrap --watch` is the container's command, so it runs on every start
+  // of the container, not only the first. Replaying every window over a corpus
+  // that has already been replayed costs ~20 minutes of GPU and refits each
+  // window with priors from the end of the timeline rather than its start, so
+  // it bootstraps only when no window has been fitted yet. `--bootstrap` alone
+  // still forces a full replay.
+  const alreadyBootstrapped =
+    bootstrap &&
+    watch &&
+    Boolean(
+      (await context.db.one<{ done: boolean }>("select exists (select 1 from topic_evolution_timeline) as done"))
+        ?.done,
+    );
+  if (alreadyBootstrapped) {
+    console.log(`${timestamp()} [bootstrap] windows already fitted; skipping the replay and watching`);
+  }
+
+  if (bootstrap && !alreadyBootstrapped) {
     const summary = await runBootstrap(context);
     report(summary, "Bootstrap finished");
 

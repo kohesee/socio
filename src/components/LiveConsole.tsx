@@ -20,6 +20,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { LiveStreamRow, StreamStatus } from "@/lib/db/types";
+import { ScrollFill } from "@/components/ui/ScrollFill";
 
 /**
  * Stage colours, from the theme.
@@ -96,12 +97,9 @@ export function LiveConsole({
         </span>
       </div>
 
-      <div
-        ref={scrollRef}
-        // Fills whatever height the card has rather than stopping at a fixed
-        // 300px. The card stretches to its grid row, so a capped log left a
-        // third of the panel empty next to the taller card beside it.
-        className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5"
+      <ScrollFill
+        scrollRef={scrollRef}
+        className="px-3 py-2.5"
         style={{
           background: "var(--surface-sunken)",
           fontFamily: "var(--font-mono)",
@@ -126,7 +124,7 @@ export function LiveConsole({
             </div>
           ))
         )}
-      </div>
+      </ScrollFill>
     </div>
   );
 }

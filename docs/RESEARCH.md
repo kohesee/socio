@@ -250,21 +250,18 @@ is none.
 | | No erasure | Global erasure (main) | Leave-one-word-out |
 |---|---|---|---|
 | Register probe on held-out words (balanced accuracy) | 0.930 | 0.639 | — |
-| Usage types > 85% one register | 55.0% | 24.5% | 24.9% |
-| Significant term-weeks (of 2,022) | 1,753 | 1,413 | 1,444 |
-| Direction test p | **0.092** | 0.46 | 0.863 |
+| Usage types > 85% one register | 55.9% | 24.5% | 24.3% |
+| Words with a significant gap (of 300) | 282 | 256 | 256 |
+| Significant term-weeks (of 2,022) | 1,765 | 1,413 | 1,420 |
+| Direction test p | **0.095** | 0.46 | 0.46 |
 
-_The no-erasure and leave-one-word-out columns come from runs made before the
-per-word random seeding used everywhere else; re-runs on the current code write
-to `paper/results/main-none` and `main-loo`._
-
-**Without erasure the result changes.** Half the usage types are register
-clusters, a sixth more term-weeks come out significant, and the direction test
-moves to p = 0.09 — close to a finding that the registers' shares move with a
+**Without erasure the result changes.** More than half the usage types are
+register clusters, a quarter more term-weeks come out significant (282 words
+instead of 256), and the direction test moves to p = 0.095 — close to a finding that the registers' shares move with a
 lead, produced by style rather than use. Erasure is what removes it.
 
-**Global and leave-one-out erasure agree** on every quantity except the
-direction p, which is not significant under either; the leave-one-out eraser
+**Global and leave-one-out erasure agree** on every quantity, the direction
+test included (p = 0.46 under both); the leave-one-out eraser
 is the principled one (§3.3), and the global one is used because one shared
 eraser leaves no word-to-word inconsistency a probe can exploit.
 

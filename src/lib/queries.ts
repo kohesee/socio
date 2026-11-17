@@ -86,21 +86,25 @@ export async function getKnowledgeGraph(limit = 300): Promise<KnowledgeGraphEdge
 /**
  * Per-term divergence between registers over a window.
  *
- * Defaults to the trailing 30 days. The window is a parameter rather than a
- * constant because the answer genuinely depends on it — a gap measured over a
- * week and one measured over a quarter are different claims.
+ * Defaults to the 30 days up to the latest analysed document — today, while
+ * collection is live; the snapshot's last day when replaying one, where "the
+ * last 30 days before today" would be empty. The window is a parameter rather
+ * than a constant because the answer genuinely depends on it — a gap measured
+ * over a week and one measured over a quarter are different claims.
  */
 export async function getNarrativeGap(
   options: { days?: number; minOccurrences?: number; limit?: number } = {},
 ): Promise<NarrativeGapRow[]> {
   const { days = 30, minOccurrences = 3, limit = 120 } = options;
-  const end = new Date();
-  const start = new Date(end.getTime() - days * 86_400_000);
 
   return read(
     "narrative gap",
-    "select * from narrative_gap_terms($1::date, $2::date, $3, $4)",
-    [start.toISOString().slice(0, 10), end.toISOString().slice(0, 10), minOccurrences, limit],
+    `with anchor as (
+       select least(current_date, coalesce(max(publish_date)::date, current_date)) as day
+       from digital_content_master where processed_at is not null
+     )
+     select g.* from anchor, narrative_gap_terms(anchor.day - $1::int, anchor.day, $2, $3) g`,
+    [days, minOccurrences, limit],
   );
 }
 
@@ -108,14 +112,17 @@ export async function getAnalyticsSeries(
   metricNames: string[],
   days = 30,
 ): Promise<Map<string, AnalyticsPoint[]>> {
-  const since = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
-
+  // The last `days` before the latest analysis, not before today, for the
+  // same reason as getNarrativeGap.
   const rows = await read<AnalyticsPoint>(
     "analytics series",
     `select * from digital_ethnography_analytics
-     where metric_name = any($1::text[]) and dimension is null and analysis_date >= $2::date
+     where metric_name = any($1::text[]) and dimension is null
+       and analysis_date >= (
+         select least(current_date, coalesce(max(analysis_date), current_date)) - $2::int
+         from digital_ethnography_analytics where metric_name = any($1::text[]))
      order by analysis_date`,
-    [metricNames, since],
+    [metricNames, days],
   );
 
   const grouped = new Map<string, AnalyticsPoint[]>();

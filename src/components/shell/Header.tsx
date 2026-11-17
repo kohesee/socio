@@ -101,6 +101,20 @@ export function Header({
         </div>
       </form>
 
+      {/* A plain link, not a fetch: the browser sends the session cookie and
+          saves the attachment itself. */}
+      <a
+        href="/api/export"
+        className="btn btn-secondary flex items-center gap-1.5 text-xs no-underline"
+        title="Download the topics, drift, register comparison and research findings as an Excel workbook"
+      >
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden>
+          <path d="M8 2v8m0 0 3-3m-3 3L5 7M3 12.5h10" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <span className="hidden sm:inline">Export to Excel</span>
+        <span className="sm:hidden">Export</span>
+      </a>
+
       <div
         className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-2xs font-bold"
         style={{ background: "var(--accent-subtle)", color: "var(--accent)" }}

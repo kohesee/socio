@@ -21,6 +21,7 @@ loadEnv({ path: ".env.local" });
 loadEnv({ path: ".env" });
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import ExcelJS from "exceljs";
 import { verifyPassword } from "@/lib/auth/password";
 import { SESSION_COOKIE } from "@/lib/auth/session-cookie";
 import { asAccount, db, pool } from "@/lib/db";
@@ -191,6 +192,37 @@ async function main(): Promise<void> {
       );
       failures++;
     }
+  }
+
+  // ── The Excel export must be a workbook with every sheet, not an error ───
+  //
+  // A route that throws still answers, with a 500 the browser saves as a
+  // broken .xlsx; and a workbook of empty sheets is the RLS failure mode. So
+  // this opens the file and checks the sheets hold rows.
+  try {
+    const response = await fetch(`${BASE_URL}/api/export`, { headers: { cookie }, redirect: "manual" });
+    const type = response.headers.get("content-type") ?? "";
+    if (response.status !== 200 || !type.includes("spreadsheetml")) {
+      console.log(`  FAIL  ${"/api/export".padEnd(24)} ${response.status} ${type}`);
+      failures++;
+    } else {
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(await response.arrayBuffer());
+      const expected = ["About", "Topics", "Topic timeline", "Semantic drift", "Register gap",
+        "Subject contrasts", "Emerging vocabulary", "Research words", "Alerts"];
+      const missing = expected.filter((name) => !workbook.getWorksheet(name));
+      const topics = workbook.getWorksheet("Topics")?.rowCount ?? 0;
+      if (missing.length > 0 || topics < 2) {
+        console.log(`  FAIL  ${"/api/export".padEnd(24)} missing sheets: ${missing.join(", ") || "none"}; topic rows ${topics - 1}`);
+        failures++;
+      } else {
+        const rows = workbook.worksheets.map((sheet) => `${sheet.name} ${sheet.rowCount - 1}`).join(" · ");
+        console.log(`  ok    ${"/api/export".padEnd(24)} ${workbook.worksheets.length} sheets · ${rows}`);
+      }
+    }
+  } catch (error) {
+    console.log(`  FAIL  ${"/api/export".padEnd(24)} ${error instanceof Error ? error.message : String(error)}`);
+    failures++;
   }
 
   // ── No analytical table may be readable without a session ────────────────

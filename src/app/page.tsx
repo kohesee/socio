@@ -17,6 +17,7 @@ import { KnowledgeGraph } from "@/components/charts/KnowledgeGraph";
 import { TopicRiver } from "@/components/charts/TopicRiver";
 import { Sparkline } from "@/components/charts/primitives";
 import { LiveConsole } from "@/components/LiveConsole";
+import { ScrollFill } from "@/components/ui/ScrollFill";
 import { HypothesisPanel } from "@/components/HypothesisPanel";
 import {
   getAdoptedTerms,
@@ -409,11 +410,13 @@ export default async function DashboardPage() {
           </CardBody>
         </Card>
 
-        {/* Alerts */}
-        <Card span={5} className="lg:col-span-5">
+        {/* Alerts: scrolls inside the card, so a long list matches Ethical
+            controls beside it instead of stretching it. */}
+        <Card span={5} className="lg:col-span-5" fill>
           <CardHeader title="Open alerts" hint="Events awaiting a researcher's attention" />
-          <CardBody flush>
+          <CardBody flush fill>
             {alerts.length > 0 ? (
+              <ScrollFill aria-label="Open alerts">
               <ul>
                 {alerts.map((alert) => (
                   <li
@@ -441,6 +444,7 @@ export default async function DashboardPage() {
                   </li>
                 ))}
               </ul>
+              </ScrollFill>
             ) : (
               <EmptyState title="Nothing outstanding" detail="No unacknowledged alerts." />
             )}

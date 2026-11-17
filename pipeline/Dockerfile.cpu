@@ -46,8 +46,6 @@ RUN pip install --no-cache-dir -r pipeline/requirements.txt \
       torch \
  && pip install --no-cache-dir -r pipeline/requirements-service.txt
 
-COPY pipeline/ ./pipeline/
-
 # Bake the models into the image.
 #
 # Otherwise the first start downloads 2.7GB, which turns a
@@ -67,6 +65,10 @@ m='intfloat/multilingual-e5-large'; \
 AutoTokenizer.from_pretrained(m); \
 AutoModel.from_pretrained(m, use_safetensors=True); \
 print('encoder cached')"
+
+# Source last. Above the model layers, any edit to the Python code invalidated
+# them and the next build re-downloaded 2.7GB of models it already had.
+COPY pipeline/ ./pipeline/
 
 EXPOSE 8000
 

@@ -13,6 +13,34 @@ README). The steps below run the web application, worker and AI service on the
 host, with only the database and broker in Docker — the faster loop for
 development.
 
+### Docker, replaying a snapshot
+
+By default the containerised worker collects live. To replay a snapshot from
+`npm run corpus:real` instead (it is mounted at `/app/snapshot`):
+
+```bash
+PIPELINE_CORPUS_DIR=/app/snapshot docker compose up -d
+```
+
+In Git Bash on Windows, prefix it with `MSYS_NO_PATHCONV=1`. Otherwise Git
+Bash rewrites `/app/snapshot` into a Windows path
+(`C:/Program Files/Git/app/snapshot`), the worker finds no snapshot, and
+collection silently reports 0 documents. PowerShell and cmd need no prefix.
+
+The worker replays every window on its first start only. To replay again (after
+changing a model, say), clear what the windowed stages derived and restart it:
+
+```bash
+npm run db:clear-analysis
+```
+
+```bash
+docker compose restart worker
+```
+
+This keeps the corpus, the NLP results and the stored embeddings, so the
+replay re-fits the windows without re-reading or re-embedding anything.
+
 ---
 
 ## Local development

@@ -44,7 +44,9 @@ export interface PipelineConfig {
 export function loadConfig(): PipelineConfig {
   return {
     batchSize: readInt("PIPELINE_BATCH_SIZE", 64),
-    topicCount: readInt("PIPELINE_TOPIC_COUNT", 12),
+    // 24, not 12: a week is ~5,500 very varied posts, and at 12–16 topics the
+    // public collapsed into catch-alls of 1,000+ posts (pipeline/topics.py).
+    topicCount: readInt("PIPELINE_TOPIC_COUNT", 24),
     driftMinExcess: readFloat("PIPELINE_DRIFT_MIN_EXCESS", 0.2),
     driftRegister: readRegister(process.env.PIPELINE_DRIFT_REGISTER),
     windowDays: readInt("PIPELINE_WINDOW_DAYS", 7),
@@ -91,6 +93,15 @@ export interface PipelineContext {
   driver?: "kafka";
   /** Stage-level progress reporting; defaults to console. */
   log: (message: string) => void;
+  /**
+   * When set, alerts are dated to this instant rather than to now.
+   *
+   * The bootstrap replays history window by window and sets it to each
+   * window's end, so an alert about a surge in August is dated August — not to
+   * the day the replay ran, which stamped every historical event with one date.
+   * Unset in live ticks, where the window just ended and now is the right date.
+   */
+  alertsAsOf?: Date;
 }
 
 export interface StageResult {

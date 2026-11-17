@@ -125,23 +125,34 @@ analyses it, and the topic stage embeds anything still missing. A window's fit
 then reads vectors instead of re-encoding documents, and the service reads them
 from the table rather than receiving tens of megabytes of floats per window.
 
-A window is fitted in three steps.
+A window is fitted in four steps.
 
 1. **Register erasure.** LEACE (Belrose et al. 2023) is fitted on the window's
    documents with register as the concept, and applied to every embedding. It
    is the least-squares-optimal affine map after which no linear classifier can
    predict register. This is the embedding counterpart of the old
    shared-vocabulary restriction, without discarding anything.
-2. **Weighted k-means with a centroid prior.** Documents are weighted so each
-   register has equal total mass — a week is ~150 releases to ~5,500 public
-   documents, and unweighted the state could only form topics out of what the
-   public left unexplained. Equal mass needs the smaller register to have 100
-   documents in the window; below that its share shrinks in proportion. PIB
-   has no releases for 3–9 August in the snapshot, and with equal mass
-   regardless a window of 13 releases gave each the weight of 200 posts:
-   single releases took rows of their own and the public collapsed into two
-   topics. Each row that a live topic owns starts at that
-   topic's centroid from the previous window and is re-estimated as
+2. **A space to cluster in.** The erased embeddings are centred, reduced to 64
+   principal components and put back on the unit sphere. Raw e5 embeddings sit
+   in a narrow cone: on a real week every document was 0.42–0.49 from every
+   topic centre, and the median margin between a post's nearest and
+   second-nearest topic was 3–5%, so posts that matched no subject landed
+   almost arbitrarily. Centring and reducing removes the direction the cone
+   points along; the median margin roughly doubles (0.04 → 0.09 on four real
+   weeks).
+3. **Weighted k-means with a centroid prior.** The smaller register gets a share
+   of the mass proportional to the square root of its size — about 15% for
+   ~150 releases against ~5,500 posts — and never less than its raw share.
+   Unweighted, the state could only form topics out of what the public left
+   unexplained. Equal mass was the first answer and over-corrected: each
+   release weighed as much as thirty posts, ten of sixteen topics went to
+   clusters of 2–31 releases, and the public — 97% of the documents — was
+   squeezed into catch-alls of 1,000+ posts that then attached themselves to
+   release topics and took their names. The model fits 24 topics a window
+   (`PIPELINE_TOPIC_COUNT`); at 12–16, a week's very varied posts collapsed
+   into catch-alls whatever the weighting. Each row that a live topic owns
+   starts at that topic's centroid from the previous window and is re-estimated
+   as
 
    ```
    c_k = (Σ_{i in k} w_i x_i  +  λ m̄ c_k^prev) / (Σ_{i in k} w_i  +  λ m̄)
@@ -151,19 +162,30 @@ A window is fitted in three steps.
    worth λ = 0.35 of a typical topic's mass m̄. Free rows are seeded by
    k-means++ away from the anchored ones, the best of five restarts is kept, and
    iteration stops once under 0.5% of documents change topic.
-3. **Labels.** Each topic's keywords are the words most over-represented in its
+4. **Labels.** Each topic's keywords are the words most over-represented in its
    documents by z-scored log odds of document frequency (Monroe, Colaresi &
    Quinn 2008), computed within each register — the topic's state documents
    against the window's other state documents, and likewise for the public —
    and combined by Stouffer's method. A register's filler is as common inside a
    topic as outside it among that register's documents, so "shri" and
    "hon'ble" cannot name a topic, while "rozgar" can name a state-only one.
-   Terms must reach z ≥ 1.96.
+   Terms must reach z ≥ 1.96, and **a register names a topic only if it holds
+   at least a quarter of it.** When a topic held both registers, its releases
+   and its posts shared almost no distinctive words (Jaccard 0.00–0.04 on four
+   real weeks): the registers rarely discuss the same thing in the same week, so
+   a few releases in a topic of posts are not evidence of a shared subject. They
+   used to name it anyway, because their words were concentrated and the
+   posts' were not — "Campaign swachhata" was 205 releases about cleanliness
+   and 5,011 posts about everything else. A topic with no word distinctive
+   enough is labelled "(no clear subject)" rather than given an invented name.
 
-Centroids are stored raw (unerased) in `topic_master.centroid` and erased with
-the current window's eraser when used. LEACE is affine, so the erased mean of a
-set is the erasure of its raw mean; storing raw keeps last week's centroid
-meaningful when this week's eraser differs slightly.
+Centroids are stored raw in `topic_master.centroid` and mapped through the
+current window's eraser and cluster space when used, so last week's centroid
+stays meaningful when this week's eraser and principal components differ.
+
+A topic is renamed only from a window in which it holds at least 12 documents:
+the last windows of a snapshot hold a handful, every word in them ties, and a
+topic of 13,000 posts was once renamed "Undertake product" from two releases.
 
 ### Identity, birth and death
 
@@ -172,8 +194,24 @@ problems rather than to NMF's. Row *i* of this window's fit continues row *i* of
 the last, so each live topic owns a row (`topic_master.model_row`) for life, and
 identity is a lookup rather than a similarity guess. The rank carries three
 spare rows so a new subject has somewhere to form; a spare row becomes a topic
-only when it holds at least 12 documents, and 4% of **either register's**
-documents that week (and at least 6 of them). A share of the whole window let a
+only when it holds at least 12 documents, and 2% of **either register's**
+documents that week (and at least 6 of them) — half an average topic's share at
+24 topics.
+
+Size cannot be the whole test. k-means fills every row it is given, so a spare
+row always holds an ordinary slice of the window, and the first run of the
+24-topic model "created" two or three topics in every window until it reached
+its cap of 48. A spare row must also be **emerging**: its documents at least
+1.5 times as likely to be new to the window (published in the last step, so
+not in the previous window — about 2 days in 7) as the window's documents
+overall. On three real weeks the spare rows that had been becoming topics were
+exactly as fresh as the established ones (0.24–0.38, against a window's
+0.27–0.30): finer subjects carved out of existing material — doctors and
+AIIMS, college admissions — not subjects appearing. A spare row whose
+documents mostly sat in one live topic a window ago is refused too, as that
+topic splitting. Documents in a refused row go to their next-nearest topic.
+With both tests the model held 24 topics and created one new one in its first
+twelve windows. A share of the whole window let a
 subject the state spent a fifth of its releases on go unrecorded because the
 public did not discuss it — the first real run of this model dropped half a
 week's releases that way.

@@ -186,37 +186,75 @@ def test_a_state_only_topic_is_named_by_its_subject():
 
 def test_a_handful_of_state_documents_cannot_take_over_the_fit():
     """A gap in one source: 8 releases against 800 posts, each release about
-    something the public is not discussing. With equal mass regardless of size,
-    each release weighed as much as fifty posts and single releases took rows
-    of their own — what the real snapshot did in its PIB gap, where the public
-    then collapsed into two topics. Rows here must hold the releases together,
-    not one or two apiece."""
+    something the public is not discussing. With equal mass each release
+    weighed as much as a hundred posts, and on the real snapshot the public
+    collapsed into a few topics around them. The public's four subjects must
+    each keep a row of their own.
+
+    The subjects are noisier than in the other tests (0.27, like real posts):
+    with clean ones the public survives any weighting, and the test would not
+    tell the rules apart. Here equal mass breaks them in all of eight seeds.
+    """
     for seed in range(4):
         rng = np.random.default_rng(seed)
         basis = directions(rng, 7)
         style, subjects = basis[6], basis[:6]
-        x, registers, _, _ = window(rng, [0, 1, 2, 3], subjects, style, per_subject_state=0)
-        releases = []
+        vectors, truth = [], []
+        for subject in range(4):
+            for _ in range(200):
+                v = subjects[subject] - 0.1 * style + rng.normal(scale=0.27, size=D)
+                vectors.append(v / np.linalg.norm(v))
+                truth.append(subject)
         for _ in range(8):
             v = rng.normal(size=D)
             v = v / np.linalg.norm(v) + 1.6 * style
-            releases.append(v / np.linalg.norm(v))
-        x = np.vstack([x, np.array(releases)])
-        registers = registers + ["state"] * 8
+            vectors.append(v / np.linalg.norm(v))
+        truth = np.array(truth)
 
-        fitted = topics.fit(x, registers, 6, random_state=seed)
-        sizes = np.bincount(fitted.labels, minlength=6)
-        assert sizes.min() >= 8, f"seed {seed}: single releases took rows of their own: {sizes}"
+        fitted = topics.fit(np.array(vectors), ["grassroots"] * 800 + ["state"] * 8, 6, random_state=seed)
+        public = fitted.labels[:800]
+        assert purity(public, truth) > 0.95, f"seed {seed}: public subjects merged ({purity(public, truth):.2f})"
+        rows = {int(np.bincount(public[truth == subject]).argmax()) for subject in range(4)}
+        assert len(rows) == 4, f"seed {seed}: two public subjects share a row"
 
 
-def test_register_mass_is_equal_only_for_a_register_large_enough():
-    many = np.array(["grassroots"] * 1000 + ["state"] * 200)
-    w = topics.register_mass(many)
-    assert abs(w[:1000].sum() - w[1000:].sum()) < 1e-6
-    few = np.array(["grassroots"] * 1000 + ["state"] * 10)
-    w = topics.register_mass(few)
-    share = w[1000:].sum() / w.sum()
-    assert abs(share - 0.05) < 1e-9, share
+def test_register_mass_follows_the_square_root_of_size():
+    """The smaller register's share of the mass is sqrt(n_s) / (sqrt(n_s) + sqrt(n_p)):
+    more than its raw share, far less than half once it is small."""
+    registers = np.array(["grassroots"] * 5500 + ["state"] * 150)
+    w = topics.register_mass(registers)
+    share = w[5500:].sum() / w.sum()
+    expected = np.sqrt(150) / (np.sqrt(150) + np.sqrt(5500))
+    assert abs(share - expected) < 1e-9 and 0.1 < share < 0.2, share
+    # Never below the register's raw share.
+    even = np.array(["grassroots"] * 100 + ["state"] * 100)
+    assert np.allclose(topics.register_mass(even), 1.0)
+
+
+def test_a_few_releases_do_not_name_a_topic_of_posts():
+    """"Campaign swachhata": 205 releases about cleanliness inside a topic of
+    5,011 posts about everything else. The releases' words were concentrated
+    and the posts' were not, so the releases named the topic. A register with
+    under a quarter of a topic must not name it."""
+    rng = np.random.default_rng(8)
+    filler = [f"w{i}" for i in range(2000)]
+    texts, registers, labels = [], [], []
+    for topic, (subject, official) in enumerate([("metro", "swachhata cleanliness"), ("food", "pension claims")]):
+        for _ in range(400):
+            words = list(rng.choice(filler, size=8))
+            # A weak subject, as in a diffuse topic of posts.
+            if rng.random() < 0.15:
+                words.append(subject)
+            texts.append(" ".join(words)); registers.append("grassroots"); labels.append(topic)
+        # Just under a quarter of the topic, every one on its own subject.
+        for _ in range(120):
+            texts.append(f"shri {official} " + " ".join(rng.choice(filler, size=4)))
+            registers.append("state"); labels.append(topic)
+    named, _ = topics.label_topics(texts, registers, np.array(labels), 2, stop_words=set())
+    assert named[0] and named[0][0]["term"] == "metro", named[0][:3]
+    assert named[1] and named[1][0]["term"] == "food", named[1][:3]
+    leaked = {t["term"] for terms in named for t in terms} & {"swachhata", "cleanliness", "pension", "claims"}
+    assert not leaked, f"the releases named a topic of posts: {leaked}"
 
 
 def test_missing_embeddings_get_no_topic():

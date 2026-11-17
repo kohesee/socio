@@ -185,8 +185,8 @@ def fit_topics(request: TopicRequest) -> dict:
         "ok": True,
         "topics": topics.describe(fitted),
         "assignments": [
-            {"topicIndex": int(label), "confidence": round(float(conf), 4)}
-            for label, conf in zip(fitted.labels, fitted.confidence)
+            {"topicIndex": int(label), "confidence": round(float(conf), 4), "alternative": int(alt)}
+            for label, conf, alt in zip(fitted.labels, fitted.confidence, fitted.alternative)
         ],
         # Raw-space centroids go back so the worker can store them and hand them
         # to the next window as the prior. This is what carries the model

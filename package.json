@@ -13,6 +13,7 @@
     "db:stop": "docker compose stop db kafka",
     "db:migrate": "tsx --tsconfig tsconfig.json scripts/db.ts migrate",
     "db:reset": "tsx --tsconfig tsconfig.json scripts/db.ts reset",
+    "db:clear-analysis": "tsx --tsconfig tsconfig.json scripts/db.ts clear-analysis",
     "worker": "tsx --tsconfig tsconfig.json scripts/worker.ts",
     "corpus": "tsx --tsconfig tsconfig.json scripts/generate-corpus.ts",
     "corpus:real": "tsx --tsconfig tsconfig.json scripts/fetch-real-corpus.ts",

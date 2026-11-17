@@ -121,7 +121,9 @@ function disambiguateLabels(descriptors: TopicDescriptor[]): TopicDescriptor[] {
  * the platform uses: a short readable claim, with the evidence next to it.
  */
 function buildLabel(topTerms: Array<{ term: string; weight: number }>): string {
-  if (topTerms.length === 0) return "(empty topic)";
+  // A topic with documents but no word distinctive of them: a real outcome
+  // for a diffuse group, and saying so is better than inventing a name.
+  if (topTerms.length === 0) return "(no clear subject)";
 
   const primary = topTerms[0].term;
   const secondary = topTerms.slice(1).find((t) => addsInformation(primary, t.term));

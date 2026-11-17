@@ -1,8 +1,10 @@
 /**
  * Database migrations.
  *
- *   npm run db:migrate    apply pending migrations, then the seed once
- *   npm run db:reset      drop everything and rebuild from scratch
+ *   npm run db:migrate          apply pending migrations, then the seed once
+ *   npm run db:reset            drop everything and rebuild from scratch
+ *   npm run db:clear-analysis   keep the corpus, drop what the windowed stages
+ *                               derived from it, so the worker replays them
  *
  * Replaces `supabase db reset`. Migrations in db/migrations are applied in
  * filename order, each in its own transaction, and recorded in
@@ -118,12 +120,34 @@ async function purgeKafka(): Promise<void> {
   }
 }
 
+/**
+ * Drop everything the windowed stages derive — topics, lexicon, drift, alerts,
+ * analytics — and keep what is expensive to rebuild: the corpus, the NLP
+ * results and the stored embeddings. The worker sees no fitted window on its
+ * next start and replays them all, against priors from the start of the
+ * timeline rather than its end.
+ */
+async function clearAnalysis(): Promise<void> {
+  await db().transaction(async (tx) => {
+    // Topic contrast, vocabulary and timeline rows go with their topics.
+    for (const table of [
+      "topic_master", "real_time_alert", "lexicon_evolution_history", "grassroot_lexicon_master",
+      "semantic_shift_analysis", "embedding_store", "digital_ethnography_analytics",
+    ]) {
+      await tx.query(`delete from public.${table}`);
+    }
+    await tx.query("update public.nlp_processing_result set topic_id = null, topic_confidence = null where topic_id is not null");
+  });
+  console.log("cleared topics, lexicon, drift, alerts and analytics; the corpus and embeddings are kept");
+}
+
 async function main(): Promise<void> {
   const command = process.argv[2] ?? "migrate";
   await waitForDatabase();
   if (command === "reset") await reset();
   else if (command === "migrate") await migrate();
-  else throw new Error(`unknown command "${command}" (expected migrate or reset)`);
+  else if (command === "clear-analysis") await clearAnalysis();
+  else throw new Error(`unknown command "${command}" (expected migrate, reset or clear-analysis)`);
   await pool().end();
 }
 

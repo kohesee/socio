@@ -27,14 +27,16 @@ export async function raiseAlerts(context: PipelineContext, alerts: AlertInput[]
   try {
     await context.db.query(
       `insert into real_time_alert
-         (trigger_type, title, description, severity, subject_term, topic_id, source_id, metric_value)
+         (trigger_type, title, description, severity, subject_term, topic_id, source_id, metric_value,
+        generated_date)
        select x.trigger_type::alert_trigger, x.title, x.description,
               coalesce(x.severity, 'info')::alert_severity,
-              x.subject_term, x.topic_id, x.source_id, x.metric_value
+              x.subject_term, x.topic_id, x.source_id, x.metric_value,
+              coalesce($2::timestamptz, now())
        from jsonb_to_recordset($1::jsonb) as x(
          trigger_type text, title text, description text, severity text,
          subject_term text, topic_id uuid, source_id uuid, metric_value double precision)`,
-      [JSON.stringify(alerts)],
+      [JSON.stringify(alerts), context.alertsAsOf?.toISOString() ?? null],
     );
   } catch (error) {
     context.log(`[alerts] write failed: ${error instanceof Error ? error.message : String(error)}`);

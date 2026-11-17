@@ -179,6 +179,7 @@ The reasoning behind that is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `npm run db:start` / `db:stop` | Postgres + Kafka in Docker |
 | `npm run db:migrate` | Apply pending migrations, and the seed once |
 | `npm run db:reset` | Drop everything (including the pipeline's Kafka topics) and rebuild |
+| `npm run db:clear-analysis` | Keep the corpus and embeddings, drop topics/drift/lexicon/alerts so the worker replays them |
 | `npm run setup:user` | Create a researcher account and link it |
 | `npm run worker` | Run the pipeline continuously |
 | `npm run worker -- --once` | One tick |

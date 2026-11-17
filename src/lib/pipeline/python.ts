@@ -64,7 +64,8 @@ export interface PythonTopicResponse {
     mass: number;
     continued: boolean;
   }>;
-  assignments: Array<{ topicIndex: number; confidence: number }>;
+  /** `alternative`: the document's next-nearest row, where it goes if its own row is refused as a topic. */
+  assignments: Array<{ topicIndex: number; confidence: number; alternative?: number }>;
   /** One centroid per model row, to store as the next window's prior. */
   centroids: number[][];
   continued: boolean[];

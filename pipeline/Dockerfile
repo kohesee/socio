@@ -21,10 +21,15 @@
 # CUDA wheels into a slim base: it is a large image either way, and this one is
 # widely cached and carries a CUDA runtime that matches the build.
 #
+# PyTorch 2.6 at least: current transformers refuses to load models under
+# anything older, and torch < 2.6 can execute code from a pickled checkpoint on
+# load (CVE-2025-32434). 2.5.1 kept working only while a cached layer held an
+# older transformers.
+#
 # Hosts without an NVIDIA GPU: use docker-compose.cpu.yml, which overrides this
 # service with the CPU build and drops the device reservation.
 
-FROM pytorch/pytorch:2.5.1-cuda12.1-cudnn9-runtime AS base
+FROM pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime AS base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -40,13 +45,11 @@ WORKDIR /app
 # takes minutes to build.
 COPY pipeline/requirements.txt pipeline/requirements-service.txt ./pipeline/
 
+# No torch install: the base image's CUDA build is the one to use. This line
+# used to install torch from the CPU wheel index, and kept the GPU only because
+# pip saw torch already satisfied and skipped it.
 RUN pip install --no-cache-dir -r pipeline/requirements.txt \
- && pip install --no-cache-dir \
-      --index-url https://download.pytorch.org/whl/cpu \
-      torch \
  && pip install --no-cache-dir -r pipeline/requirements-service.txt
-
-COPY pipeline/ ./pipeline/
 
 # Bake the models into the image.
 #
@@ -67,6 +70,10 @@ m='intfloat/multilingual-e5-large'; \
 AutoTokenizer.from_pretrained(m); \
 AutoModel.from_pretrained(m, use_safetensors=True); \
 print('encoder cached')"
+
+# Source last. Above the model layers, any edit to the Python code invalidated
+# them and the next build re-downloaded 2.7GB of models it already had.
+COPY pipeline/ ./pipeline/
 
 EXPOSE 8000
 

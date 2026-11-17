@@ -49,6 +49,10 @@ interface WindowDocument {
   content_text: string;
   author_type: AuthorType;
   sentiment_score: number | null;
+  /** The topic it was assigned last window, which the split test reads. */
+  topic_id: string | null;
+  /** For the freshness test: was it in the previous window? */
+  publish_date: string;
 }
 
 async function loadWindow(
@@ -101,12 +105,46 @@ const TOPIC_BIRTH_RESERVE = 3;
 const MIN_DOCUMENTS_FOR_NEW_TOPIC = 12;
 /**
  * The share is of either register's documents, not of the window's. A week is
- * ~150 releases to ~1,000 posts, and a share of the whole window let a subject
+ * ~150 releases to ~5,500 posts, and a share of the whole window let a subject
  * the state spent a fifth of its releases on go unrecorded because the public
  * did not discuss it — the first real embedding run dropped half the week's
  * releases that way.
+ *
+ * Half an average topic's share at the default 24 topics: a new subject has to
+ * be a real one, not as large as the established ones. At 4% a new public
+ * subject needed ~220 posts in its first week, the size of an average topic.
  */
-const MIN_SHARE_FOR_NEW_TOPIC = 0.04;
+const MIN_SHARE_FOR_NEW_TOPIC = 0.02;
+
+/**
+ * A spare row whose documents mostly sat in one live topic a window ago is
+ * that topic splitting, not a new subject.
+ *
+ * k-means fills every row it is given, so a spare row always holds an ordinary
+ * slice of the window and no size threshold tells a birth from a split: the
+ * first run of the 24-topic model "created" two or three topics in every
+ * window until it reached its cap of 48. Windows overlap — five of seven days
+ * are shared — so most of a spare row's documents were assigned last window,
+ * and where they came from says what the row is. Judged only with at least
+ * MIN_CARRIED_FOR_SPLIT_TEST such documents.
+ */
+const SPLIT_SHARE = 0.5;
+const MIN_CARRIED_FOR_SPLIT_TEST = 10;
+
+/**
+ * A new topic must be emerging: its documents at least this many times as
+ * likely to be new to this window as the window's documents overall.
+ *
+ * "New" is published in the last step, so not in the previous window — about
+ * 2 days in 7. The split test alone was not enough: spare rows carve finer
+ * subjects out of several topics at once (doctors and AIIMS, college
+ * admissions), and the model still grew from 24 topics to its cap of 48 in
+ * eight windows, adding two or three every window — which leaves "new topic"
+ * meaning nothing. Measured on three real weeks, those rows were exactly as
+ * fresh as the established topics (0.24–0.38 against a window's 0.27–0.30, and
+ * established topics' 0.27–0.38). A subject appearing in the discourse is not.
+ */
+const FRESHNESS_FOR_NEW_TOPIC = 1.5;
 
 /** Ceiling on the rank, so a corpus that never retires anything cannot grow without bound. */
 const MAX_TOPIC_RANK_FACTOR = 2;
@@ -286,31 +324,94 @@ export async function topicStage(
       }
     }
 
-    // Per-topic document tallies for this window.
-    const tallies = descriptors.map(() => ({
-      total: 0,
-      state: 0,
-      grassroots: 0,
-      sentiments: [] as number[],
-    }));
+    const registerTotals = {
+      state: documents.filter((d) => d.author_type === "state").length,
+      grassroots: documents.filter((d) => d.author_type === "grassroots").length,
+    };
 
-    // Per-document assignment, kept so it can be written back to
-    // nlp_processing_result once the topic ids are known.
-    const assignments: Array<{ contentId: string; topicIndex: number; confidence: number }> = [];
+    const tallyRows = (rowOf: number[]) => {
+      const tallies = descriptors.map(() => ({ total: 0, state: 0, grassroots: 0, sentiments: [] as number[] }));
+      rowOf.forEach((row, d) => {
+        const tally = tallies[row];
+        if (!tally) return;
+        tally.total++;
+        if (documents[d].author_type === "state") tally.state++;
+        if (documents[d].author_type === "grassroots") tally.grassroots++;
+        if (documents[d].sentiment_score !== null) tally.sentiments.push(documents[d].sentiment_score!);
+      });
+      return tallies;
+    };
 
-    for (let d = 0; d < documents.length; d++) {
-      // -1 means the document carried no weight on any topic; see dtm.assign.
-      const { topicIndex, confidence } = fitted.assignments[d] ?? { topicIndex: -1, confidence: 0 };
-      assignments.push({ contentId: documents[d].content_id, topicIndex, confidence });
+    // -1 means the document has no embedding yet; see topics.fit.
+    const fittedRows = documents.map((_, d) => fitted.assignments[d]?.topicIndex ?? -1);
+    const fittedTallies = tallyRows(fittedRows);
 
-      const tally = tallies[topicIndex];
-      if (!tally) continue;
+    // A spare row only becomes a topic if it earned one.
+    //
+    // k-means puts some documents in every row it is given, so an unanchored
+    // reserve row always looks like a topic. A new subject has to carry a real
+    // share of a register's documents, must not be a live topic splitting in
+    // two (SPLIT_SHARE), and must be emerging (FRESHNESS_FOR_NEW_TOPIC). The
+    // last two need a past: on the first fit every row is new and is a topic.
+    const freshFrom = new Date(targetStart.getTime() + (windowDays - windowStepDays) * 86_400_000);
+    const isFresh = documents.map((d) => new Date(d.publish_date) >= freshFrom);
+    const windowFreshness = isFresh.filter(Boolean).length / Math.max(documents.length, 1);
+    const hasPast = prior.model !== undefined;
+    let splitsRefused = 0;
+    let staleRefused = 0;
+    const born = new Set<number>();
+    for (const descriptor of descriptors) {
+      if (matched.has(descriptor.index)) continue;
+      const tally = fittedTallies[descriptor.index];
+      if (!tally || tally.total < MIN_DOCUMENTS_FOR_NEW_TOPIC) continue;
+      // Each register's share needs a floor of its own: in a week where a
+      // source has a gap (13 releases), 2% of the state is a quarter of a
+      // document, and any public topic with one release in it would qualify.
+      const floor = MIN_DOCUMENTS_FOR_NEW_TOPIC / 2;
+      const largeEnough =
+        tally.state >= Math.max(floor, registerTotals.state * MIN_SHARE_FOR_NEW_TOPIC) ||
+        tally.grassroots >= Math.max(floor, registerTotals.grassroots * MIN_SHARE_FOR_NEW_TOPIC);
+      if (!largeEnough) continue;
 
-      tally.total++;
-      if (documents[d].author_type === "state") tally.state++;
-      if (documents[d].author_type === "grassroots") tally.grassroots++;
-      if (documents[d].sentiment_score !== null) tally.sentiments.push(documents[d].sentiment_score!);
+      const previousTopics = new Map<string, number>();
+      fittedRows.forEach((row, d) => {
+        const previous = documents[d].topic_id;
+        if (row === descriptor.index && previous) previousTopics.set(previous, (previousTopics.get(previous) ?? 0) + 1);
+      });
+      const carried = [...previousTopics.values()].reduce((sum, n) => sum + n, 0);
+      const fromOne = Math.max(0, ...previousTopics.values());
+      if (hasPast && carried >= MIN_CARRIED_FOR_SPLIT_TEST && fromOne >= SPLIT_SHARE * carried) {
+        splitsRefused++;
+        continue;
+      }
+
+      const members = fittedRows.flatMap((row, d) => (row === descriptor.index ? [d] : []));
+      const freshness = members.filter((d) => isFresh[d]).length / members.length;
+      if (hasPast && freshness < FRESHNESS_FOR_NEW_TOPIC * windowFreshness) {
+        staleRefused++;
+        continue;
+      }
+      born.add(descriptor.index);
     }
+
+    // A document in a row that is not a topic goes to its next-nearest row if
+    // that one is, so refusing a split does not drop a slice of the window
+    // from its counts. Its confidence is not known there, so it is recorded
+    // as 0.
+    const hasTopic = (row: number) => matched.has(row) || born.has(row);
+    const assignments = documents.map((document, d) => {
+      const row = fittedRows[d];
+      if (hasTopic(row)) {
+        return { contentId: document.content_id, topicIndex: row, confidence: fitted.assignments[d]?.confidence ?? 0 };
+      }
+      const alternative = fitted.assignments[d]?.alternative ?? -1;
+      return {
+        contentId: document.content_id,
+        topicIndex: alternative >= 0 && hasTopic(alternative) ? alternative : -1,
+        confidence: 0,
+      };
+    });
+    const tallies = tallyRows(assignments.map((a) => a.topicIndex));
 
     // topic index -> topic_id, for this window.
     const topicIdByIndex = new Map<number, string>();
@@ -368,32 +469,7 @@ export async function topicStage(
       topicIdByIndex.set(descriptor.index, existingId);
     }
 
-    const registerTotals = {
-      state: documents.filter((d) => d.author_type === "state").length,
-      grassroots: documents.filter((d) => d.author_type === "grassroots").length,
-    };
-
-    // A spare row only becomes a topic if it earned one.
-    //
-    // k-means puts some documents in every row it is given, so an unanchored reserve row
-    // always looks like a topic. Persisting them unconditionally made the model
-    // create three topics every window until it hit the rank ceiling — birth
-    // with nothing being born. A new subject has to be carrying a real share of
-    // the window's documents, not just whatever the fit could not
-    // explain elsewhere.
-    const newDescriptors = descriptors.filter((d) => {
-      if (matched.has(d.index)) return false;
-      const tally = tallies[d.index];
-      if (!tally || tally.total < MIN_DOCUMENTS_FOR_NEW_TOPIC) return false;
-      // Each register's share needs a floor of its own: in a week where a
-      // source has a gap (13 releases), 4% of the state is half a document, and
-      // any public topic with one release in it would qualify.
-      const floor = MIN_DOCUMENTS_FOR_NEW_TOPIC / 2;
-      return (
-        tally.state >= Math.max(floor, registerTotals.state * MIN_SHARE_FOR_NEW_TOPIC) ||
-        tally.grassroots >= Math.max(floor, registerTotals.grassroots * MIN_SHARE_FOR_NEW_TOPIC)
-      );
-    });
+    const newDescriptors = descriptors.filter((d) => born.has(d.index));
 
     if (newDescriptors.length > 0) {
       // Matched back by model_row, which is distinct per new topic: the order
@@ -503,6 +579,9 @@ export async function topicStage(
         `window ${toDateString(targetStart)} · ${documents.length} docs · ` +
         `${descriptors.length} topics · ${matched.size} continued · ` +
         `${newDescriptors.length} new · ` +
+        (splitsRefused + staleRefused > 0
+          ? `${splitsRefused + staleRefused} spare rows refused (${splitsRefused} splits, ${staleRefused} not emerging) · `
+          : "") +
         (fitted.embedded > 0 ? `${fitted.embedded} documents embedded · ` : "") +
         `labelled from ${fitted.vocabulary} terms`,
     };

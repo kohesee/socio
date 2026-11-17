@@ -271,6 +271,9 @@ export async function runBootstrap(
   const totals = new Map<string, { processed: number; failed: number; error: string | null }>();
 
   for (const [index, window] of windows.entries()) {
+    // Date this window's alerts to the window, not to the replay; see
+    // PipelineContext.alertsAsOf.
+    context.alertsAsOf = new Date(window.getTime() + context.config.windowDays * 86_400_000);
     for (const stage of WINDOWED_STAGES) {
       try {
         const result = await stage.run(context, { targetWindowStart: window });
@@ -292,6 +295,7 @@ export async function runBootstrap(
 
     context.log(`[bootstrap] window ${index + 1}/${windows.length} (${toDateString(window)}) done`);
   }
+  context.alertsAsOf = undefined;
 
   for (const stage of WINDOWED_STAGES) {
     const running = totals.get(stage.name) ?? { processed: 0, failed: 0, error: null };

@@ -79,11 +79,13 @@ def test_numbers_do_not_label_topics() -> None:
     assert "2026" not in {t["term"] for t in named[0]}, "a year became a topic label"
 
 
-def test_register_mass_equalises_the_registers() -> None:
-    """k-means weights enter the objective linearly, so the sums must match."""
-    registers = np.array(["grassroots"] * 600 + ["state"] * 150)
+def test_register_mass_raises_the_minority_without_handing_it_the_fit() -> None:
+    """Equal mass gave 150 releases half the fit and squeezed 5,500 posts into
+    catch-all topics; the square-root rule gives them about 15%."""
+    registers = np.array(["grassroots"] * 5500 + ["state"] * 150)
     w = topics.register_mass(registers)
-    assert abs(w[:600].sum() - w[600:].sum()) < 1e-9
+    share = w[5500:].sum() / w.sum()
+    assert 150 / 5650 < share < 0.2, share
 
 
 def test_windows_of_different_rank_align() -> None:

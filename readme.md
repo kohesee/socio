@@ -1,4 +1,4 @@
-# Live Digital Ethnography
+# Socio: Live Digital Ethnography
 
 **AI-assisted tracking of state rhetoric against grassroots lexicons**
 
